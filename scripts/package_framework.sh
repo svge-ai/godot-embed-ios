@@ -6,6 +6,10 @@ set -eu
 cd "$(dirname "$0")/.."; ROOT=$PWD; W=${WORK:-$ROOT/work}; OUT=${OUT:-$ROOT/out}
 FW="AVFAudio AudioToolbox CFNetwork CoreAudio CoreFoundation CoreGraphics CoreHaptics CoreImage CoreMIDI CoreMedia CoreText CoreVideo FileProvider Foundation GameController IOSurface ImageIO Metal MetalFX OpenGLES QuartzCore Security UIKit UserNotifications"
 printf '_libgodot_create_godot_instance\n_libgodot_destroy_godot_instance\n' > "$W/exports.txt"
+# Zero copy: an ANGLE build also exports ANGLE's EGL and GL entry points, so the host can wrap
+# an IOSurface as a GL texture in Godot's context and blit the slots into it. Looked up with dlsym on libgodot's own
+# handle (Apple's OpenGL ES exports the same gl* names).
+[ "${EXPORT_ANGLE:-yes}" = yes ] && printf '_egl*\n_gl*\n' >> "$W/exports.txt"
 mkdir -p "$W/fw"
 for slice in device simulator; do
   if [ $slice = device ]; then SDK=iphoneos; T=arm64-apple-ios15.0; A="$W/src/bin/libgodot.ios.template_release.arm64.a"
