@@ -66,4 +66,9 @@ edit("servers/rendering/renderer_rd/storage_rd/texture_storage.cpp", lambda s: s
 edit("drivers/metal/rendering_context_driver_metal.cpp", lambda s: s.replace(
     "\t\tif (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {\n\t\t\tp_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);",
     "#if defined(IOS_SIMULATOR)\n\t\tif (false) { // No presentDrawable:afterMinimumDuration: in the simulator\n#else\n\t\tif (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {\n#endif\n\t\t\tp_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);", 1))
+# Godot puts transient attachments (depth, MSAA) in memoryless storage on any Apple2+ non-Mac GPU; the
+# simulator reports Apple2 but runs on the Mac's GPU, where memoryless storage does not exist. Never memoryless there.
+edit("drivers/metal/rendering_device_driver_metal.cpp", lambda s: s.replace(
+    "\tconst bool supports_memoryless = (*device_properties).features.highestFamily >= MTL::GPUFamilyApple2 && (*device_properties).features.highestFamily < MTL::GPUFamilyMac1;",
+    "#if defined(IOS_SIMULATOR)\n\tconst bool supports_memoryless = false; // No memoryless storage in the simulator\n#else\n\tconst bool supports_memoryless = (*device_properties).features.highestFamily >= MTL::GPUFamilyApple2 && (*device_properties).features.highestFamily < MTL::GPUFamilyMac1;\n#endif", 1))
 print("patch_sim_metal: changed", len(changed), "files:", ", ".join(changed))
