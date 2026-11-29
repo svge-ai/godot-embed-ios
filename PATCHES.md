@@ -20,9 +20,14 @@ godot-cpp does not compile against Godot's raw API dump on Apple platforms, beca
 - **Why:** it exports only `libgodot_create_godot_instance` and `libgodot_destroy_godot_instance`, so the engine's own copies of zstd, Basis Universal, meshoptimizer and stb cannot clash with an app's (Filament has the same libraries).
 - **The simulator slice** links without MetalFX, which the simulator SDK does not have.
 
-## 4. `SIM_METAL=yes`: Godot's Metal renderer in the iOS Simulator (`scripts/patch_sim_metal.py`, `scripts/sim_metal_stubs.m`)
+## 4. `SIM_METAL=yes`: Godot's Metal renderer (Forward Mobile) in the iOS Simulator: PARKED (`scripts/patch_sim_metal.py`, `scripts/sim_metal_stubs.m`)
 
-**Not the default: it builds, then stops at run time.** It is kept as the record of why.
+**Parked (29 Nov 2026): it runs, but textured meshes draw wrong. Kept, not deleted; not the default.** The route chosen is section 6 (ANGLE).
+
+**Status at parking.** Forward Mobile runs on Metal in the simulator at 60 fps (the 4-companion card): geometry, rings and 2D text are right, but every textured mesh draws black or garbled. Ruled out, each by a run: argument buffers (`GODOT_MTL_DISABLE_ARGUMENT_BUFFERS=1`), mipmaps, the shader (the GLB's own materials), vertex compression (none), skinning (unskinned: same), texture format (plain RGBA8; forcing it with mipmaps changes the garbage to stripes, so the texture data on the GPU is wrong), memoryless storage, row alignment. Not found: most likely how the Metal pixel-format tables or the upload path treat an Apple2-family device that is really the Mac's GPU. Size to continue: unknown, likely M.
+
+**What it would have bought** over Compatibility for companions: the device's Forward Mobile look on iOS only (Android draws Compatibility), which would give iOS a different look from Android.
+
 
 **Why upstream turns Metal off in the simulator.** Whose each piece is:
 - **Upstream (official 4.7.2, `ed1daf0bf`):** `platform/ios/detect.py` sets `metal` off for simulator builds with the warning "iOS Simulator does not support the Metal rendering driver"; `drivers/metal/rendering_device_driver_metal.cpp:2895` requires the Apple4 GPU family. Upstream gives no further reason.
@@ -37,13 +42,29 @@ What our build ran into, step by step:
    - **This is what we take upstream's switch-off to protect against** (upstream does not say; this is from our run): the simulator emulates an Apple2-class GPU, without the cube-array textures and other features Godot's Metal renderers need.
    - Making it run would mean changing the renderer (L to XL).
 
-## 5. `SIM_RENDERER=angle`: the simulator drawing through ANGLE on Metal
+Later steps, past the cube-array stop:
+4. **The three default cube-array textures** (the only cube arrays Forward Mobile creates; it samples the sky radiance from an octahedral 2D array) are plain cube maps in simulator builds: the validation abort is gone.
+5. **The simulator's command buffer lacks `presentDrawable:afterMinimumDuration:`:** simulator builds present without the pacing hint.
+6. **No memoryless storage in simulator builds:** the simulator reports Apple2 but runs on the Mac's GPU, which has none.
 
-**Not working yet.** This is the recommended way to a Metal simulator path.
-- **The route:** the fork's simulator route (patch 0001; official 4.7.2 has no iOS-simulator ANGLE route) is the Compatibility renderer on ANGLE (`opengl3_angle`), with Godot's prebuilt ANGLE (`godotengine/godot-angle-static`, `ANGLE_VERSION`). ANGLE draws through Metal on the Mac's GPU.
-- **What `build.sh` does today:** it fetches ANGLE and builds the simulator slice with `angle_libs`.
-- **Why it doesn't build:** the fork added the switch without the EGL side: neither official 4.7.2 nor the fork has an iOS `platform_egl.h` or EGL GL manager (macOS has both), and the embedding surface (patch set, `drivers/apple/rendering_native_surface_apple.mm`) is EAGL-only. The build fails at "'platform_egl.h' file not found" and an OpenGL ES 1 header clash.
-- **To finish it** (estimate M, 1 to 2 days):
-  - an iOS `platform_egl.h` (macOS's: 40 lines);
-  - an iOS ANGLE GL manager on `drivers/egl` (macOS's: about 135 lines);
-  - the native surface making a `CAMetalLayer` EGL surface for `opengl3_angle`.
+## 5. `SIM_RENDERER=angle`: superseded by section 6
+
+The earlier simulator-only switch. It now applies `patch_angle_ios.py` and builds the simulator slice with ANGLE; `RENDERER=angle` does both slices.
+
+## 6. `RENDERER=angle`: Godot's Compatibility renderer through ANGLE on Metal, simulator AND device: THE ROUTE (`scripts/patch_angle_ios.py`, `scripts/angle_stubs.cpp`)
+
+**Why:** one renderer and one look on every platform. Android draws Compatibility (GLES3); with ANGLE, iOS draws the same renderer through Metal, so simulator recordings match devices and Android. Apple's own OpenGL ES (deprecated) is not used.
+
+**What the fork already had:** `GLManagerANGLE_Embedded` (EGL, `EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE`), the `opengl3_angle` driver in the embedded display server, `angle_libs` in `platform/ios/detect.py`.
+
+**What `patch_angle_ios.py` adds** (four files):
+1. `platform/ios/platform_egl.h` (as macOS's): ANGLE's static EGL headers.
+2. `platform/ios/platform_gl.h`: GL through glad's GLES2 loader (fed by ANGLE's `eglGetProcAddress`), as macOS with ANGLE.
+3. `platform/ios/detect.py`: `EGL_STATIC` and `GLAD_GLES2` with `angle_libs` (godot-angle-static's static libraries).
+4. `drivers/apple/rendering_native_surface_apple.mm`: no EAGL manager in an iOS ANGLE build (Apple's ES1 headers clash with glad), and a `CAMetalLayer` as the native surface for `opengl3_angle` (ANGLE's Metal backend takes one as its EGL window).
+
+**Packaging:** `package_framework.sh` links godot-angle-static's `libANGLE`/`libEGL`/`libGLES` into either slice when it references EGL, with `angle_stubs.cpp`: godot-angle-static's iOS libraries reference `angle::SetCurrentThreadName` without defining it.
+
+**Host side** (the app, not this repo): ANGLE's output arrives upside down in a UIKit layer; the host flips the layer (`affineTransform`).
+
+**Status:** the simulator slice runs (Metal through ANGLE, "ANGLE Metal Renderer: Apple iOS simulator GPU"): the 4-companion card at 60 fps, correctly textured. The device slice builds and links with ANGLE; it has not run on a device.

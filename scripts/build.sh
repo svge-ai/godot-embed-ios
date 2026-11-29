@@ -15,6 +15,9 @@ cd "$W/src"; git -c user.name=build -c user.email=build@localhost am -q "$ROOT"/
 # SIM_METAL=yes: upstream forces Metal off for the iOS Simulator (platform/ios/detect.py). Remove that, to see whether
 # Godot's Metal driver builds and runs there (an experiment).
 if [ "${SIM_METAL:-no}" = yes ]; then python3 "$ROOT/scripts/patch_sim_metal.py"; fi
+# RENDERER=angle (the route chosen): Godot's Compatibility renderer through ANGLE on Metal, on BOTH slices
+# (simulator and device): one renderer and one look on Android and iOS. See PATCHES.md section 6.
+if [ "${RENDERER:-}" = angle ]; then python3 "$ROOT/scripts/patch_angle_ios.py"; SIM_RENDERER=angle; fi
 # 2. host editor, only to dump the extension API and interface for godot-cpp
 # use_volk/angle/accesskit: no MoltenVK SDK, ANGLE or AccessKit is needed just to dump the API (as the reference build does)
 time scons -j$JOBS p=macos target=editor dev_build=no use_volk=yes angle=no accesskit=no "cache_path=$W/scons-cache"
@@ -22,7 +25,16 @@ EDITOR=$(ls bin/godot.macos.editor.* | head -1)
 "$EDITOR" --headless --dump-extension-api --dump-gdextension-interface
 # 3. the iOS static libraries
 COMMON="target=template_release vulkan=no sdl=yes builtin_sdl=yes library_type=static_library swappy=no cache_path=$W/scons-cache"
-time scons -j$JOBS p=ios arch=arm64 $COMMON
+DEV=""
+if [ "${RENDERER:-}" = angle ]; then
+  AD="$W/angle-ios"
+  if [ ! -f "$AD/libANGLE.ios.arm64.a" ]; then
+    mkdir -p "$AD"; curl -sSL -o "$AD/a.zip" "https://github.com/godotengine/godot-angle-static/releases/download/$(echo "$ANGLE_VERSION" | sed 's|/|%2F|')/godot-angle-static-arm64-ios-release.zip"
+    (cd "$AD" && unzip -q -o a.zip && rm a.zip)
+  fi
+  DEV="metal=no angle_libs=$AD"
+fi
+time scons -j$JOBS p=ios arch=arm64 $COMMON $DEV
 SIM="ios_simulator=yes metal=no"; [ "${SIM_METAL:-no}" = yes ] && SIM="ios_simulator=yes metal=yes"
 # SIM_RENDERER=angle: the simulator slice draws through ANGLE, which runs on Metal (the fork's simulator route,
 # added in its patch 0001 to main.cpp and detect.py; official 4.7.2 has no iOS-simulator ANGLE route).
