@@ -54,4 +54,11 @@ edit("drivers/metal/metal_device_properties.cpp", lambda s: s.replace(
 edit("drivers/metal/rendering_device_driver_metal.cpp", lambda s: s.replace(
     "\tif (device_properties->features.highestFamily < MTL::GPUFamilyApple4) {\n",
     "#if defined(IOS_SIMULATOR)\n\tif (device_properties->features.highestFamily < MTL::GPUFamilyApple4) {\n\t\tWARN_PRINT(\"iOS Simulator: the Metal device reports a GPU family older than Apple4; going on anyway.\");\n\t}\n\tif (false) {\n#else\n\tif (device_properties->features.highestFamily < MTL::GPUFamilyApple4) {\n#endif\n", 1))
+# The simulator's Apple2-class GPU has no cube-array textures, and Metal's validation stops Godot at the
+# first one. Forward Mobile samples the sky radiance from an octahedral 2D array (radiance_octmap), not a cube array;
+# the only cube arrays made at start-up are three 4x4 default textures (black, white, transparent). In simulator
+# builds make them plain cube maps (6 layers), so nothing creates a cube array unless a project asks for one.
+edit("servers/rendering/renderer_rd/storage_rd/texture_storage.cpp", lambda s: s.replace(
+    "\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE_ARRAY;\n",
+    "#if defined(IOS_SIMULATOR)\n\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE; // No cube arrays on the simulator GPU\n#else\n\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE_ARRAY;\n#endif\n"))
 print("patch_sim_metal: changed", len(changed), "files:", ", ".join(changed))
