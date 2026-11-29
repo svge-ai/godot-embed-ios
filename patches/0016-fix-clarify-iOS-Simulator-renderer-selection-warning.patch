@@ -1,0 +1,29 @@
+From afbb7c465c22525e7341286980b79a212e70cca1 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Sat, 7 Nov 2026 00:30:53 +0200
+Subject: [PATCH 16/18] fix: clarify iOS Simulator renderer selection warning
+
+---
+ platform/ios/detect.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/platform/ios/detect.py b/platform/ios/detect.py
+index 2535dc030b..b1dab8063a 100644
+--- a/platform/ios/detect.py
++++ b/platform/ios/detect.py
+@@ -200,7 +200,11 @@ def configure(env: "SConsEnvironment"):
+     env.Append(CPPDEFINES=["IOS_ENABLED", "APPLE_EMBEDDED_ENABLED", "UNIX_ENABLED", "COREAUDIO_ENABLED"])
+ 
+     if env["metal"] and env["simulator"]:
+-        print_warning("iOS Simulator does not support the Metal rendering driver")
++        # Simulator uses Compatibility; device builds keep the requested Metal driver.
++        print_warning(
++            "This Godot build disables Metal for iOS Simulator; "
++            "use --rendering-driver opengl3 --rendering-method gl_compatibility"
++        )
+         env["metal"] = False
+ 
+     if env["metal"]:
+-- 
+2.55.0
+

@@ -1,0 +1,8 @@
+# Pinned inputs. Bump these together, then run scripts/refresh-patches.sh and scripts/build.sh.
+GODOT_TAG=4.7.2-stable
+# The embedding patch set is taken from this fork commit (MIT), on top of GODOT_TAG.
+PATCH_SOURCE_REPO=https://github.com/Preeternal/godot.git
+PATCH_SOURCE_COMMIT=0c6cef56aeb7283837f628fc02ffc04c5fedac2a
+GODOT_CPP_REPO=https://github.com/migeran/godot-cpp.git
+GODOT_CPP_COMMIT=ace561a285e8a2374e3d61457032d2e14afd5d03
+SCONS_VERSION=4.8.1

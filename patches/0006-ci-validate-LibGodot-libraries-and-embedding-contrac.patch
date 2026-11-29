@@ -1,0 +1,990 @@
+From 7b598a564686db0109df91d2e84a273cf8b30ad5 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 07:47:41 +0200
+Subject: [PATCH 06/18] ci: validate LibGodot libraries and embedding contract
+
+---
+ .github/workflows/libgodot_builds.yml      | 134 ++++++++++
+ .github/workflows/libgodot_contract.yml    |  83 ++++++
+ .github/workflows/runner.yml               |  12 +
+ .pre-commit-config.yaml                    |  12 +
+ platform/android/libgodot_android.cpp      |   1 -
+ platform/macos/libgodot_macos.mm           |   1 -
+ platform/windows/libgodot_windows.cpp      |   1 -
+ tests/libgodot/check_api.py                |  98 +++++++
+ tests/libgodot/check_library.py            |  70 +++++
+ tests/libgodot/fixtures/macos_api.json     | 290 +++++++++++++++++++++
+ tests/libgodot/lifecycle_host.cc           |   6 +-
+ tests/python_build/validate_libgodot_ci.py | 137 ++++++++++
+ 12 files changed, 841 insertions(+), 4 deletions(-)
+ create mode 100644 .github/workflows/libgodot_builds.yml
+ create mode 100644 .github/workflows/libgodot_contract.yml
+ create mode 100644 tests/libgodot/check_api.py
+ create mode 100644 tests/libgodot/check_library.py
+ create mode 100644 tests/libgodot/fixtures/macos_api.json
+ create mode 100644 tests/python_build/validate_libgodot_ci.py
+
+diff --git a/.github/workflows/libgodot_builds.yml b/.github/workflows/libgodot_builds.yml
+new file mode 100644
+index 0000000000..29ccc648c8
+--- /dev/null
++++ b/.github/workflows/libgodot_builds.yml
+@@ -0,0 +1,134 @@
++name: LibGodot Library Builds
++on:
++  workflow_call:
++  workflow_dispatch:
++
++jobs:
++  build:
++    name: ${{ matrix.name }}
++    runs-on: ${{ matrix.runner }}
++    timeout-minutes: 90
++    strategy:
++      fail-fast: false
++      matrix:
++        include:
++          - name: Android arm64 shared library
++            platform: android
++            runner: ubuntu-24.04
++            target: template_release
++            library-type: shared_library
++            cache-name: libgodot-android-arm64-shared-release-v1
++            flags: vulkan=yes swappy=yes
++            library: platform/android/java/lib/libs/release/arm64-v8a/libgodot_android.so
++          - name: iOS arm64 static library
++            platform: ios
++            runner: macos-26
++            target: template_release
++            library-type: static_library
++            cache-name: libgodot-ios-arm64-static-release-v1
++            flags: vulkan=no metal=yes
++            library: bin/libgodot.ios.template_release.arm64.a
++          - name: macOS arm64 shared library
++            platform: macos
++            runner: macos-26
++            target: template_debug
++            library-type: shared_library
++            cache-name: libgodot-macos-arm64-shared-debug-v1
++            flags: vulkan=yes use_volk=yes metal=yes accesskit=yes angle=no
++            library: bin/libgodot.macos.template_debug.arm64.dylib
++
++    env:
++      BUILD_NAME: gh
++      RESULTS: bin/libgodot-ci/${{ matrix.platform }}
++
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v7
++        with:
++          submodules: recursive
++
++      - name: Setup Python and SCons
++        uses: ./.github/actions/godot-deps
++
++      - name: Restore library build cache
++        uses: ./.github/actions/godot-cache-restore
++        with:
++          cache-name: ${{ matrix.cache-name }}
++        continue-on-error: true
++
++      - name: Set up Java 17
++        if: matrix.platform == 'android'
++        uses: actions/setup-java@v5
++        with:
++          distribution: temurin
++          java-version: 17
++
++      - name: Download Swappy
++        if: matrix.platform == 'android'
++        shell: bash
++        run: |
++          set -euo pipefail
++          mkdir -p "$RESULTS"
++          python misc/scripts/install_swappy_android.py 2>&1 | tee "$RESULTS/dependencies.log"
++
++      - name: Download AccessKit
++        if: matrix.platform == 'macos'
++        shell: bash
++        run: |
++          set -euo pipefail
++          mkdir -p "$RESULTS"
++          python misc/scripts/install_accesskit.py 2>&1 | tee "$RESULTS/dependencies.log"
++
++      - name: Build library without editor sources
++        shell: bash
++        run: |
++          set -euo pipefail
++          mkdir -p "$RESULTS"
++          # Match the upstream template build's check for editor dependencies.
++          rm -rf editor
++          scons platform=${{ matrix.platform }} arch=arm64 target=${{ matrix.target }} \
++            library_type=${{ matrix.library-type }} dev_mode=yes debug_symbols=no \
++            module_text_server_fb_enabled=yes ${{ matrix.flags }} \
++            "cache_path=$GITHUB_WORKSPACE/.scons_cache/" redirect_build_objects=no \
++            2>&1 | tee "$RESULTS/build.log"
++
++      - name: Check architecture and public C exports
++        shell: bash
++        env:
++          LIBRARY: ${{ matrix.library }}
++        run: |
++          set -euo pipefail
++          if [ "${{ matrix.platform }}" = android ]; then
++            NDK_VERSION="$(python -c "import runpy; print(runpy.run_path('platform/android/detect.py')['get_ndk_version']())")"
++            NDK_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
++            "$NDK_BIN/llvm-readelf" --file-header "$LIBRARY" | tee "$RESULTS/architecture.txt"
++            grep -q 'AArch64' "$RESULTS/architecture.txt"
++            "$NDK_BIN/llvm-nm" --dynamic --defined-only "$LIBRARY" > "$RESULTS/symbols.txt"
++            "$NDK_BIN/clang++" --version > "$RESULTS/toolchain.txt"
++          else
++            lipo -archs "$LIBRARY" | tee "$RESULTS/architecture.txt"
++            test "$(cat "$RESULTS/architecture.txt")" = arm64
++            nm -gU "$LIBRARY" > "$RESULTS/symbols.txt"
++            xcodebuild -version > "$RESULTS/toolchain.txt"
++          fi
++          python tests/libgodot/check_library.py \
++            --platform "${{ matrix.platform }}" --target "${{ matrix.target }}" \
++            --library-type "${{ matrix.library-type }}" --revision "$GITHUB_SHA" \
++            --library "$LIBRARY" --symbols "$RESULTS/symbols.txt" \
++            --manifest "$RESULTS/manifest.json"
++          cp "$LIBRARY" "$RESULTS/"
++
++      - name: Save library build cache
++        uses: ./.github/actions/godot-cache-save
++        with:
++          cache-name: ${{ matrix.cache-name }}
++        continue-on-error: true
++
++      - name: Upload library and diagnostics
++        if: always()
++        uses: actions/upload-artifact@v7
++        with:
++          name: libgodot-${{ matrix.platform }}-arm64
++          path: ${{ env.RESULTS }}/
++          retention-days: 7
++          if-no-files-found: warn
+diff --git a/.github/workflows/libgodot_contract.yml b/.github/workflows/libgodot_contract.yml
+new file mode 100644
+index 0000000000..99019a035d
+--- /dev/null
++++ b/.github/workflows/libgodot_contract.yml
+@@ -0,0 +1,83 @@
++name: LibGodot API and Lifecycle
++on:
++  workflow_call:
++
++jobs:
++  contract:
++    name: macOS C ABI lifecycle and API contract
++    runs-on: macos-26
++    timeout-minutes: 15
++    env:
++      RESULTS: bin/libgodot-ci/contract
++
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v7
++
++      - name: Download editor from this run
++        uses: actions/download-artifact@v8
++        with:
++          name: macos-editor
++          path: bin/ci-editor
++
++      - name: Download library from this run
++        uses: actions/download-artifact@v8
++        with:
++          name: libgodot-macos-arm64
++          path: bin/ci-library
++
++      - name: Verify library provenance and exports
++        shell: bash
++        run: |
++          mkdir -p "$RESULTS/api"
++          python3 tests/libgodot/check_library.py --verify \
++            --platform macos --target template_debug --library-type shared_library \
++            --revision "$GITHUB_SHA" \
++            --library bin/ci-library/libgodot.macos.template_debug.arm64.dylib \
++            --symbols bin/ci-library/symbols.txt --manifest bin/ci-library/manifest.json
++
++      - name: Generate and validate API contract
++        shell: bash
++        run: |
++          set -euo pipefail
++          EDITOR="$GITHUB_WORKSPACE/bin/ci-editor/godot.macos.editor.universal"
++          chmod +x "$EDITOR"
++          cd "$RESULTS/api"
++          "$EDITOR" --headless --dump-extension-api --dump-gdextension-interface \
++            --dump-gdextension-interface-json 2>&1 | tee api-dump.log
++          python3 "$GITHUB_WORKSPACE/tests/libgodot/check_api.py" extension_api.json \
++            --output api-validation.json
++
++      - name: Import lifecycle fixture and compile public C ABI host
++        shell: bash
++        run: |
++          set -euo pipefail
++          bin/ci-editor/godot.macos.editor.universal --headless --editor \
++            --path tests/libgodot/project --import 2>&1 | tee "$RESULTS/fixture-import.log"
++          # A fresh checkout has no *.gen.h. Compile against the dumped interface,
++          # staged with the public header, rather than a cached engine-generated file.
++          mkdir -p "$RESULTS/include/core/extension"
++          cp core/extension/libgodot.h "$RESULTS/include/core/extension/"
++          cp "$RESULTS/api/gdextension_interface.h" \
++            "$RESULTS/include/core/extension/gdextension_interface.gen.h"
++          printf '#include "core/extension/libgodot.h"\n' | \
++            clang -arch arm64 -std=c11 -Wall -Wextra -Werror -I"$RESULTS/include" -x c -fsyntax-only -
++          clang++ -arch arm64 -std=c++17 -Wall -Wextra -Werror -I"$RESULTS/include" \
++            tests/libgodot/lifecycle_host.cc -o "$RESULTS/lifecycle_host"
++
++      - name: Run failure cleanup and recreate smoke
++        shell: bash
++        run: |
++          set -euo pipefail
++          "$RESULTS/lifecycle_host" \
++            "$GITHUB_WORKSPACE/bin/ci-library/libgodot.macos.template_debug.arm64.dylib" \
++            "$GITHUB_WORKSPACE/tests/libgodot/project" 2>&1 | tee "$RESULTS/lifecycle.log"
++
++      - name: Upload contract diagnostics
++        if: always()
++        uses: actions/upload-artifact@v7
++        with:
++          name: libgodot-contract
++          path: ${{ env.RESULTS }}/
++          retention-days: 7
++          if-no-files-found: warn
+diff --git a/.github/workflows/runner.yml b/.github/workflows/runner.yml
+index 4a12bd5c76..f77e085137 100644
+--- a/.github/workflows/runner.yml
++++ b/.github/workflows/runner.yml
+@@ -43,6 +43,18 @@ jobs:
+     if: needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request'
+     uses: ./.github/workflows/macos_builds.yml
+ 
++  libgodot-build:
++    name: LibGodot libraries
++    needs: static-checks
++    if: needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request'
++    uses: ./.github/workflows/libgodot_builds.yml
++
++  libgodot-contract:
++    name: LibGodot contract
++    needs: [static-checks, macos-build, libgodot-build]
++    if: needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request'
++    uses: ./.github/workflows/libgodot_contract.yml
++
+   windows-build:
+     name: 🏁 Windows
+     needs: static-checks
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index a02d9d4a3b..a463d99169 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -76,6 +76,10 @@ repos:
+       - id: check-jsonschema
+         files: ^core/extension/gdextension_interface\.json$
+         args: ["--schemafile", "core/extension/gdextension_interface.schema.json"]
++      - id: check-jsonschema
++        name: validate-libgodot-workflows
++        files: ^\.github/workflows/(runner|libgodot_builds|libgodot_contract)\.yml$
++        args: ["--builtin-schema", "vendor.github-workflows"]
+ 
+   - repo: local
+     hooks:
+@@ -225,6 +229,14 @@ repos:
+ #
+ # Start of downstream pre-commit hooks.
+ #
++# Validate the contract gate even when only its workflow or fixture changes.
++      - id: validate-libgodot-ci
++        name: validate-libgodot-ci
++        language: python
++        entry: python tests/python_build/validate_libgodot_ci.py
++        pass_filenames: false
++        files: ^(tests/libgodot/|tests/python_build/validate_libgodot_ci\.py$|\.github/workflows/(runner|libgodot_builds|libgodot_contract)\.yml$)
++
+ # This is still the "repo: local" scope, so new local hooks can be defined directly at this indentation:
+ #     - id: new-local-hook
+ # To add external repo hooks, bring the indentation back to:
+diff --git a/platform/android/libgodot_android.cpp b/platform/android/libgodot_android.cpp
+index 60c25e3225..2ba578755e 100644
+--- a/platform/android/libgodot_android.cpp
++++ b/platform/android/libgodot_android.cpp
+@@ -40,7 +40,6 @@
+ 
+ #include "core/extension/godot_instance.h"
+ #include "core/io/libgodot_logger.h"
+-#include "editor/plugins/editor_plugin.h"
+ #include "main/main.h"
+ #include "servers/movie_writer/movie_writer.h"
+ 
+diff --git a/platform/macos/libgodot_macos.mm b/platform/macos/libgodot_macos.mm
+index ae35d72ca2..99978ec764 100644
+--- a/platform/macos/libgodot_macos.mm
++++ b/platform/macos/libgodot_macos.mm
+@@ -34,7 +34,6 @@
+ #include "core/extension/libgodot.h"
+ #include "core/io/libgodot_logger.h"
+ #include "core/string/string_name.h"
+-#include "editor/plugins/editor_plugin.h"
+ #include "main/main.h"
+ #include "scene/main/scene_tree.h"
+ #include "servers/display/display_server.h"
+diff --git a/platform/windows/libgodot_windows.cpp b/platform/windows/libgodot_windows.cpp
+index 1832360e76..45a8ef6ae5 100644
+--- a/platform/windows/libgodot_windows.cpp
++++ b/platform/windows/libgodot_windows.cpp
+@@ -34,7 +34,6 @@
+ #include "core/extension/libgodot.h"
+ #include "core/io/libgodot_logger.h"
+ #include "core/string/string_name.h"
+-#include "editor/plugins/editor_plugin.h"
+ #include "main/main.h"
+ #include "scene/main/scene_tree.h"
+ #include "servers/display/display_server.h"
+diff --git a/tests/libgodot/check_api.py b/tests/libgodot/check_api.py
+new file mode 100644
+index 0000000000..60e6623611
+--- /dev/null
++++ b/tests/libgodot/check_api.py
+@@ -0,0 +1,98 @@
++"""Validate the embedding contract in a macOS editor's GDExtension API dump."""
++
++import argparse
++import json
++from pathlib import Path
++from typing import Any, Optional
++
++# Method hashes also used by the C ABI host and existing native surface callers.
++# Argument metadata matters: int32/int64/uint64 all have JSON type "int".
++MethodContract = tuple[int, Optional[str], list[tuple[str, Optional[str]]], bool]
++CONTRACT: dict[str, dict[str, MethodContract]] = {
++    "GodotInstance": {
++        **{name: (2240911060, "bool", [], False) for name in ("start", "is_started", "iteration")},
++        **{name: (3218959716, None, [], False) for name in ("stop", "focus_in", "focus_out", "pause", "resume")},
++    },
++    "DisplayServerEmbedded": {
++        "set_native_surface": (2894024005, None, [("RenderingNativeSurface", None)], True),
++        "detach_native_surface": (3067735520, "bool", [("int", "int64")], False),
++    },
++    "Window": {"set_native_surface": (2894024005, None, [("RenderingNativeSurface", None)], False)},
++    "RenderingNativeSurfaceApple": {"create": (4233771684, "RenderingNativeSurfaceApple", [("int", "uint64")], True)},
++    "RenderingNativeSurfaceVulkan": {"create": (1056151817, "RenderingNativeSurfaceVulkan", [("int", "uint64")], True)},
++}
++OWNERSHIP = {
++    "GodotInstance": ("Object", False),
++    "RenderingNativeSurface": ("RefCounted", True),
++    "RenderingNativeSurfaceApple": ("RenderingNativeSurface", True),
++    "RenderingNativeSurfaceVulkan": ("RenderingNativeSurface", True),
++}
++
++
++def validate_api(api: dict[str, Any]) -> list[str]:
++    if (api["header"]["version_major"], api["header"]["version_minor"]) != (4, 7):
++        raise ValueError("Expected a Godot 4.7 API dump")
++    classes = {entry["name"]: entry for entry in api["classes"]}
++    if "RenderingNativeSurface" not in classes:
++        raise ValueError("RenderingNativeSurface is missing")
++    for name, ownership in OWNERSHIP.items():
++        if name == "RenderingNativeSurfaceVulkan" and name not in classes:
++            continue
++        if name not in classes or (classes[name]["inherits"], classes[name]["is_refcounted"]) != ownership:
++            raise ValueError(f"{name}: unexpected base class or reference-counted ownership")
++    checked = []
++    for class_name, methods in CONTRACT.items():
++        # Upstream macOS editor permits a missing optional Vulkan SDK. The library
++        # job always builds Vulkan with Volk and its runtime host requires this bind.
++        if class_name == "RenderingNativeSurfaceVulkan" and class_name not in classes:
++            continue
++        if class_name not in classes:
++            raise ValueError(f"{class_name} is missing")
++        actual_methods = {entry["name"]: entry for entry in classes[class_name].get("methods", [])}
++        for name, (method_hash, result, arguments, is_static) in methods.items():
++            entry = actual_methods.get(name)
++            if entry is None:
++                raise ValueError(f"{class_name}.{name} is missing")
++            actual_arguments = [(arg["type"], arg.get("meta")) for arg in entry.get("arguments", [])]
++            actual = (entry["hash"], entry.get("return_value", {}).get("type"), actual_arguments, entry["is_static"])
++            expected = (method_hash, result, arguments, is_static)
++            if actual != expected:
++                raise ValueError(f"{class_name}.{name}: expected {expected}, got {actual}")
++            checked.append(f"{class_name}.{name}")
++
++    rendering_methods = {entry["name"]: entry for entry in classes["RenderingServer"]["methods"]}
++    for name, old_hashes in (
++        ("set_boot_image", {3759744527, 2244367877}),
++        ("set_boot_image_with_stretch", {1104470771}),
++    ):
++        entry = rendering_methods[name]
++        if not old_hashes.issubset(entry.get("hash_compatibility", [])):
++            raise ValueError(f"RenderingServer.{name}: missing legacy method hashes")
++        arguments = entry["arguments"]
++        if (
++            len(arguments) != 5
++            or arguments[3].get("default_value") != "0"
++            or arguments[4].get("default_value") != "true"
++        ):
++            raise ValueError(f"RenderingServer.{name}: invalid screen/filter defaults")
++        checked.append(f"RenderingServer.{name}")
++    return checked
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("api", type=Path)
++    parser.add_argument("--output", type=Path)
++    args = parser.parse_args()
++    try:
++        checked = validate_api(json.loads(args.api.read_text()))
++    except (KeyError, ValueError) as error:
++        parser.exit(1, f"LibGodot API contract failed: {error}\n")
++    result = {"checked_methods": checked, "vulkan_in_editor_dump": "RenderingNativeSurfaceVulkan.create" in checked}
++    if args.output:
++        args.output.write_text(json.dumps(result, indent=2) + "\n")
++    print(f"LibGodot API contract: PASS ({len(checked)} methods)")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/libgodot/check_library.py b/tests/libgodot/check_library.py
+new file mode 100644
+index 0000000000..cdc824e9fb
+--- /dev/null
++++ b/tests/libgodot/check_library.py
+@@ -0,0 +1,70 @@
++"""Record or verify the revision, digest and public C exports of a CI library."""
++
++import argparse
++import hashlib
++import json
++import re
++from pathlib import Path
++from typing import Any
++
++
++def library_manifest(
++    library: Path, symbols: Path, platform: str, revision: str, target: str, library_type: str
++) -> dict[str, Any]:
++    if not re.fullmatch(r"[0-9a-f]{40}", revision):
++        raise ValueError("Expected a full Git commit SHA")
++    if not library.is_file() or library.stat().st_size == 0:
++        raise ValueError(f"Library is missing or empty: {library}")
++    create = "libgodot_create_godot_instance_android" if platform == "android" else "libgodot_create_godot_instance"
++    required = {create, "libgodot_destroy_godot_instance"}
++    defined = set()
++    for line in symbols.read_text().splitlines():
++        parts = line.split()
++        if len(parts) >= 2 and parts[-2] == "T":
++            defined.add(parts[-1].removeprefix("_"))
++    if missing := required - defined:
++        raise ValueError(f"Missing defined C exports: {sorted(missing)}")
++    digest = hashlib.sha256()
++    with library.open("rb") as stream:
++        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
++            digest.update(chunk)
++    return {
++        "revision": revision,
++        "platform": platform,
++        "architecture": "arm64",  # Checked with lipo/readelf by the build job.
++        "target": target,
++        "library_type": library_type,
++        "file": library.name,
++        "bytes": library.stat().st_size,
++        "sha256": digest.hexdigest(),
++        "exports": sorted(required),
++    }
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--platform", choices=("macos", "ios", "android"), required=True)
++    parser.add_argument("--target", required=True)
++    parser.add_argument("--library-type", choices=("static_library", "shared_library"), required=True)
++    parser.add_argument("--revision", required=True)
++    parser.add_argument("--library", type=Path, required=True)
++    parser.add_argument("--symbols", type=Path, required=True)
++    parser.add_argument("--manifest", type=Path, required=True)
++    parser.add_argument("--verify", action="store_true")
++    args = parser.parse_args()
++    try:
++        result = library_manifest(
++            args.library, args.symbols, args.platform, args.revision, args.target, args.library_type
++        )
++        if args.verify:
++            if json.loads(args.manifest.read_text()) != result:
++                raise ValueError("Library manifest does not match this revision, digest or build profile")
++        else:
++            args.manifest.write_text(json.dumps(result, indent=2) + "\n")
++    except (OSError, ValueError) as error:
++        parser.exit(1, f"LibGodot library check failed: {error}\n")
++    print(f"LibGodot {args.platform} library: PASS ({result['sha256']})")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/libgodot/fixtures/macos_api.json b/tests/libgodot/fixtures/macos_api.json
+new file mode 100644
+index 0000000000..ee619822cc
+--- /dev/null
++++ b/tests/libgodot/fixtures/macos_api.json
+@@ -0,0 +1,290 @@
++{
++  "_source": "Excerpt from the G1 macOS API dump d67c9dc997372e036b2ee9b69de63324dd754a3592380b06084881d826a0b20d",
++  "header": {
++    "version_major": 4,
++    "version_minor": 7,
++    "version_patch": 2,
++    "version_status": "stable",
++    "version_build": "custom_build",
++    "version_full_name": "Godot Engine v4.7.2.stable.custom_build",
++    "precision": "single"
++  },
++  "classes": [
++    {
++      "name": "DisplayServerEmbedded",
++      "methods": [
++        {
++          "name": "set_native_surface",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": true,
++          "is_virtual": false,
++          "hash": 2894024005,
++          "arguments": [
++            {
++              "name": "native_surface",
++              "type": "RenderingNativeSurface"
++            }
++          ]
++        },
++        {
++          "name": "detach_native_surface",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3067735520,
++          "return_value": {
++            "type": "bool"
++          },
++          "arguments": [
++            {
++              "name": "window_id",
++              "type": "int",
++              "meta": "int64"
++            }
++          ]
++        }
++      ],
++      "inherits": "DisplayServer",
++      "is_refcounted": false
++    },
++    {
++      "name": "GodotInstance",
++      "methods": [
++        {
++          "name": "start",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 2240911060,
++          "return_value": {
++            "type": "bool"
++          }
++        },
++        {
++          "name": "is_started",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 2240911060,
++          "return_value": {
++            "type": "bool"
++          }
++        },
++        {
++          "name": "iteration",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 2240911060,
++          "return_value": {
++            "type": "bool"
++          }
++        },
++        {
++          "name": "stop",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3218959716
++        },
++        {
++          "name": "focus_in",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3218959716
++        },
++        {
++          "name": "focus_out",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3218959716
++        },
++        {
++          "name": "pause",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3218959716
++        },
++        {
++          "name": "resume",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 3218959716
++        }
++      ],
++      "inherits": "Object",
++      "is_refcounted": false
++    },
++    {
++      "name": "RenderingNativeSurface",
++      "methods": [],
++      "inherits": "RefCounted",
++      "is_refcounted": true
++    },
++    {
++      "name": "RenderingNativeSurfaceApple",
++      "methods": [
++        {
++          "name": "create",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": true,
++          "is_virtual": false,
++          "hash": 4233771684,
++          "return_value": {
++            "type": "RenderingNativeSurfaceApple"
++          },
++          "arguments": [
++            {
++              "name": "layer",
++              "type": "int",
++              "meta": "uint64"
++            }
++          ]
++        }
++      ],
++      "inherits": "RenderingNativeSurface",
++      "is_refcounted": true
++    },
++    {
++      "name": "RenderingNativeSurfaceVulkan",
++      "methods": [
++        {
++          "name": "create",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": true,
++          "is_virtual": false,
++          "hash": 1056151817,
++          "return_value": {
++            "type": "RenderingNativeSurfaceVulkan"
++          },
++          "arguments": [
++            {
++              "name": "vulkan_surface",
++              "type": "int",
++              "meta": "uint64"
++            }
++          ]
++        }
++      ],
++      "inherits": "RenderingNativeSurface",
++      "is_refcounted": true
++    },
++    {
++      "name": "RenderingServer",
++      "methods": [
++        {
++          "name": "set_boot_image_with_stretch",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 34726427,
++          "hash_compatibility": [
++            1104470771
++          ],
++          "arguments": [
++            {
++              "name": "image",
++              "type": "Image"
++            },
++            {
++              "name": "color",
++              "type": "Color"
++            },
++            {
++              "name": "stretch_mode",
++              "type": "enum::RenderingServer.SplashStretchMode"
++            },
++            {
++              "name": "screen",
++              "type": "int",
++              "meta": "int32",
++              "default_value": "0"
++            },
++            {
++              "name": "use_filter",
++              "type": "bool",
++              "default_value": "true"
++            }
++          ]
++        },
++        {
++          "name": "set_boot_image",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 389236347,
++          "hash_compatibility": [
++            3759744527,
++            2244367877
++          ],
++          "arguments": [
++            {
++              "name": "image",
++              "type": "Image"
++            },
++            {
++              "name": "color",
++              "type": "Color"
++            },
++            {
++              "name": "scale",
++              "type": "bool"
++            },
++            {
++              "name": "screen",
++              "type": "int",
++              "meta": "int32",
++              "default_value": "0"
++            },
++            {
++              "name": "use_filter",
++              "type": "bool",
++              "default_value": "true"
++            }
++          ]
++        }
++      ],
++      "inherits": "Object",
++      "is_refcounted": false
++    },
++    {
++      "name": "Window",
++      "methods": [
++        {
++          "name": "set_native_surface",
++          "is_const": false,
++          "is_vararg": false,
++          "is_static": false,
++          "is_virtual": false,
++          "hash": 2894024005,
++          "arguments": [
++            {
++              "name": "native_surface",
++              "type": "RenderingNativeSurface"
++            }
++          ]
++        }
++      ],
++      "inherits": "Viewport",
++      "is_refcounted": false
++    }
++  ]
++}
+diff --git a/tests/libgodot/lifecycle_host.cc b/tests/libgodot/lifecycle_host.cc
+index a979a88349..b4288864a8 100644
+--- a/tests/libgodot/lifecycle_host.cc
++++ b/tests/libgodot/lifecycle_host.cc
+@@ -28,7 +28,7 @@
+ /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+ /**************************************************************************/
+ 
+-// Standalone macOS/POSIX host for the public LibGodot C ABI.
++// Standalone macOS host for the public LibGodot C ABI, with Metal/Vulkan binds.
+ // Build separately from the engine. The .cc suffix excludes this executable
+ // from the engine's recursive .cpp unit-test discovery.
+ #include "core/extension/libgodot.h"
+@@ -132,6 +132,10 @@ int main(int p_argc, char **p_argv) {
+ 		check(result, "iteration before start");
+ 		ptrcall(start, instance, nullptr, &result);
+ 		check(result, "start instance");
++		method("create", 4233771684, "RenderingNativeSurfaceApple");
++		method("create", 1056151817, "RenderingNativeSurfaceVulkan");
++		method("set_native_surface", 2894024005, "Window");
++		method("detach_native_surface", 3067735520, "DisplayServerEmbedded");
+ 		method("set_boot_image", 3759744527, "RenderingServer");
+ 		method("set_boot_image", 2244367877, "RenderingServer");
+ 		method("set_boot_image_with_stretch", 1104470771, "RenderingServer");
+diff --git a/tests/python_build/validate_libgodot_ci.py b/tests/python_build/validate_libgodot_ci.py
+new file mode 100644
+index 0000000000..a7987bd78a
+--- /dev/null
++++ b/tests/python_build/validate_libgodot_ci.py
+@@ -0,0 +1,137 @@
++"""Exercise CI contract validators without building the engine or downloading tools."""
++
++import copy
++import json
++import subprocess
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/libgodot"))
++
++from check_api import validate_api
++from check_library import library_manifest
++
++ROOT = Path(__file__).resolve().parents[2]
++HELPERS = ROOT / "tests/libgodot"
++
++
++class APIContract(unittest.TestCase):
++    def setUp(self):
++        self.api = json.loads((HELPERS / "fixtures/macos_api.json").read_text())
++
++    def method(self, class_name, method_name):
++        entry = next(c for c in self.api["classes"] if c["name"] == class_name)
++        return next(m for m in entry["methods"] if m["name"] == method_name)
++
++    def test_engine_dump_excerpt(self):
++        self.assertIn("DisplayServerEmbedded.detach_native_surface", validate_api(self.api))
++
++    def test_wrong_engine_version(self):
++        self.api["header"]["version_minor"] = 5
++        with self.assertRaises(ValueError):
++            validate_api(self.api)
++
++    def test_missing_surface_class(self):
++        self.api["classes"] = [c for c in self.api["classes"] if c["name"] != "RenderingNativeSurfaceApple"]
++        with self.assertRaises(ValueError):
++            validate_api(self.api)
++
++    def test_changed_reference_ownership(self):
++        entry = next(c for c in self.api["classes"] if c["name"] == "RenderingNativeSurfaceApple")
++        entry["is_refcounted"] = False
++        with self.assertRaises(ValueError):
++            validate_api(self.api)
++
++    def test_wrong_integer_width_or_binding(self):
++        original = copy.deepcopy(self.api)
++        for mutate in ("width", "return", "hash", "static"):
++            with self.subTest(mutate=mutate):
++                self.api = copy.deepcopy(original)
++                method = self.method("DisplayServerEmbedded", "detach_native_surface")
++                if mutate == "width":
++                    method["arguments"][0]["meta"] = "int32"
++                elif mutate == "return":
++                    method["return_value"]["type"] = "int"
++                elif mutate == "hash":
++                    method["hash"] = 0
++                else:
++                    method["is_static"] = True
++                with self.assertRaises(ValueError):
++                    validate_api(self.api)
++
++    def test_legacy_hash_and_defaults(self):
++        self.method("RenderingServer", "set_boot_image")["hash_compatibility"] = []
++        with self.assertRaises(ValueError):
++            validate_api(self.api)
++
++    def test_editor_without_optional_vulkan_sdk(self):
++        self.api["classes"] = [c for c in self.api["classes"] if c["name"] != "RenderingNativeSurfaceVulkan"]
++        self.assertNotIn("RenderingNativeSurfaceVulkan.create", validate_api(self.api))
++
++
++class LibraryContract(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++        self.library = self.root / "libgodot.dylib"
++        self.library.write_bytes(b"library fixture")
++        self.symbols = self.root / "symbols.txt"
++        self.symbols.write_text("0000 T _libgodot_create_godot_instance\n0010 T _libgodot_destroy_godot_instance\n")
++
++    def test_defined_c_exports(self):
++        result = library_manifest(self.library, self.symbols, "macos", "a" * 40, "template_debug", "shared_library")
++        self.assertIn("libgodot_destroy_godot_instance", result["exports"])
++
++    def test_undefined_or_mangled_exports_fail(self):
++        for symbol in ("U _libgodot_create_godot_instance", "T __Z_libgodot_create_godot_instance"):
++            with self.subTest(symbol=symbol):
++                self.symbols.write_text(symbol + "\n0010 T _libgodot_destroy_godot_instance\n")
++                with self.assertRaises(ValueError):
++                    library_manifest(self.library, self.symbols, "macos", "a" * 40, "template_debug", "shared_library")
++
++    def test_android_uses_platform_entry_point(self):
++        with self.assertRaises(ValueError):
++            library_manifest(self.library, self.symbols, "android", "a" * 40, "template_release", "shared_library")
++        self.symbols.write_text(
++            "0000 T libgodot_create_godot_instance_android\n0010 T libgodot_destroy_godot_instance\n"
++        )
++        self.assertEqual(
++            library_manifest(self.library, self.symbols, "android", "a" * 40, "template_release", "shared_library")[
++                "platform"
++            ],
++            "android",
++        )
++
++    def test_cli_rejects_other_revision_or_changed_binary(self):
++        command = [
++            sys.executable,
++            str(HELPERS / "check_library.py"),
++            "--platform",
++            "macos",
++            "--target",
++            "template_debug",
++            "--library-type",
++            "shared_library",
++            "--library",
++            str(self.library),
++            "--symbols",
++            str(self.symbols),
++            "--manifest",
++            str(self.root / "manifest.json"),
++            "--revision",
++            "a" * 40,
++        ]
++        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
++        self.assertEqual(subprocess.run(command + ["--verify"], capture_output=True).returncode, 0)
++        command[-1] = "b" * 40
++        self.assertNotEqual(subprocess.run(command + ["--verify"], capture_output=True).returncode, 0)
++        command[-1] = "a" * 40
++        self.library.write_bytes(b"different library")
++        self.assertNotEqual(subprocess.run(command + ["--verify"], capture_output=True).returncode, 0)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.55.0
+

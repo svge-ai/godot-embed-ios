@@ -1,0 +1,94 @@
+From cfc1cf634ca8a5cd189fb42c27285dfad7ab14d4 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 16:55:07 +0200
+Subject: [PATCH 13/18] fix(ci): validate Android ELF alignment per ABI
+
+---
+ thirdparty/README.md                          |  4 +++
+ .../0001-coverage-range-array-view.patch      | 29 +++++++++++++++++++
+ .../src/OT/Layout/Common/CoverageFormat2.hh   | 10 +++----
+ 3 files changed, 38 insertions(+), 5 deletions(-)
+ create mode 100644 thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
+
+diff --git a/thirdparty/README.md b/thirdparty/README.md
+index 3ae954a678..e962e22f1b 100644
+--- a/thirdparty/README.md
++++ b/thirdparty/README.md
+@@ -481,6 +481,10 @@ Files extracted from upstream source:
+   - All the `.cc`, `.h`, `.hh` files
+   - Except `main.cc`, `harfbuzz*.cc`, `harfrust.cc`, `failing-alloc.c`, `test*.cc`, `hb-gpu*.*`, `hb-wasm*.*`, `hb-harfrust.cc`, `wasm/*`, `ms-use/*`, `rust/*`
+ 
++Godot patches:
++
++- `patches/0001-coverage-range-array-view.patch`: Access CoverageFormat2 ranges through the existing length-checked array view instead of indexing the fixed-size trailing member.
++
+ 
+ ## icu4c
+ 
+diff --git a/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch b/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
+new file mode 100644
+index 0000000000..c22938855f
+--- /dev/null
++++ b/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
+@@ -0,0 +1,29 @@
++diff --git a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
++index 19895cabb8..5bdd05518a 100644
++--- a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+++++ b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
++@@ -104,10 +104,10 @@ struct CoverageFormat2_4
++ 	  unsorted = true;
++ 
++         range++;
++-        rangeRecord.arrayZ[range].first = g;
++-        rangeRecord.arrayZ[range].value = count;
+++        rangeRecord.as_array ()[range].first = g;
+++        rangeRecord.as_array ()[range].value = count;
++       }
++-      rangeRecord.arrayZ[range].last = g;
+++      rangeRecord.as_array ()[range].last = g;
++       last = g;
++       count++;
++     }
++@@ -194,8 +194,8 @@ struct CoverageFormat2_4
++         if (__more__ ())
++         {
++           unsigned int old = coverage;
++-          j = c->rangeRecord.arrayZ[i].first;
++-          coverage = c->rangeRecord.arrayZ[i].value;
+++          j = c->rangeRecord.as_array ()[i].first;
+++          coverage = c->rangeRecord.as_array ()[i].value;
++           if (unlikely (coverage != old + 1))
++           {
++             /* Broken table. Skip. Important to avoid DoS.
+diff --git a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+index 19895cabb8..5bdd05518a 100644
+--- a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
++++ b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+@@ -104,10 +104,10 @@ struct CoverageFormat2_4
+ 	  unsorted = true;
+ 
+         range++;
+-        rangeRecord.arrayZ[range].first = g;
+-        rangeRecord.arrayZ[range].value = count;
++        rangeRecord.as_array ()[range].first = g;
++        rangeRecord.as_array ()[range].value = count;
+       }
+-      rangeRecord.arrayZ[range].last = g;
++      rangeRecord.as_array ()[range].last = g;
+       last = g;
+       count++;
+     }
+@@ -194,8 +194,8 @@ struct CoverageFormat2_4
+         if (__more__ ())
+         {
+           unsigned int old = coverage;
+-          j = c->rangeRecord.arrayZ[i].first;
+-          coverage = c->rangeRecord.arrayZ[i].value;
++          j = c->rangeRecord.as_array ()[i].first;
++          coverage = c->rangeRecord.as_array ()[i].value;
+           if (unlikely (coverage != old + 1))
+           {
+             /* Broken table. Skip. Important to avoid DoS.
+-- 
+2.55.0
+

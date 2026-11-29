@@ -1,0 +1,848 @@
+From e4312189bca776ee140c49a6008152e162d29aed Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 08:16:07 +0200
+Subject: [PATCH 07/18] fix: resolve CI failures and sanitizer findings
+
+---
+ .github/workflows/linux_builds.yml            |  4 +-
+ core/math/math_defs.h                         |  3 +-
+ core/variant/variant_op.h                     | 21 +++++-
+ doc/classes/DisplayServer.xml                 | 69 +++++++++++++++++++
+ doc/classes/Window.xml                        | 14 ++++
+ modules/bmp/image_loader_bmp.cpp              |  2 +-
+ modules/gdscript/gdscript.cpp                 |  2 +-
+ modules/gdscript/gdscript_vm.cpp              |  7 +-
+ modules/gltf/gltf_document.cpp                |  4 +-
+ modules/mbedtls/crypto_mbedtls.cpp            |  8 ++-
+ modules/regex/regex.cpp                       |  4 +-
+ modules/tga/image_loader_tga.cpp              | 12 ++--
+ scene/3d/camera_3d.cpp                        |  4 +-
+ scene/main/viewport.cpp                       |  4 +-
+ scene/resources/audio_stream_wav.cpp          |  4 +-
+ scene/resources/packed_scene.cpp              |  2 +-
+ scene/resources/style_box_flat.cpp            |  3 +-
+ tests/core/io/test_image.cpp                  | 58 ++++++++++++++++
+ tests/core/io/test_ip_address.cpp             |  2 +-
+ tests/core/math/test_expression.cpp           | 35 ++++++++++
+ tests/core/object/test_method_bind.cpp        | 16 ++---
+ tests/core/templates/test_rid.cpp             |  2 +-
+ tests/scene/test_audio_stream_wav.cpp         |  4 +-
+ tests/scene/test_primitives.cpp               |  2 +-
+ thirdparty/README.md                          |  2 +
+ ...-fix-sanitizer-pixel-and-bezier-math.patch | 68 ++++++++++++++++++
+ thirdparty/thorvg/src/common/tvgMath.cpp      | 10 ++-
+ .../src/renderer/sw_engine/tvgSwCommon.h      |  2 +-
+ .../src/renderer/sw_engine/tvgSwRaster.cpp    |  8 +--
+ 29 files changed, 328 insertions(+), 48 deletions(-)
+ create mode 100644 thirdparty/thorvg/patches/0002-fix-sanitizer-pixel-and-bezier-math.patch
+
+diff --git a/.github/workflows/linux_builds.yml b/.github/workflows/linux_builds.yml
+index 6f3eef6ebe..a681e7dc5c 100644
+--- a/.github/workflows/linux_builds.yml
++++ b/.github/workflows/linux_builds.yml
+@@ -19,7 +19,7 @@ env:
+   ASAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/asan.txt
+   LSAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/lsan.txt
+   TSAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/tsan.txt
+-  UBSAN_OPTIONS: color=always:print_suppressions=1:suppressions=${{ github.workspace }}/misc/error_suppressions/ubsan.txt
++  UBSAN_OPTIONS: color=always:print_suppressions=1:halt_on_error=1:suppressions=${{ github.workspace }}/misc/error_suppressions/ubsan.txt
+ 
+ jobs:
+   build-linux:
+@@ -50,10 +50,12 @@ jobs:
+             cache-name: linux-editor-double-sanitizers
+             target: editor
+             # Debug symbols disabled as they're huge on this build and we hit the 14 GB limit for runners.
++            # Use -Og to keep the instrumented image within x86_64 PC-relative relocation range.
+             scons-flags: >-
+               dev_build=yes
+               scu_build=yes
+               debug_symbols=no
++              optimize=debug
+               precision=double
+               use_asan=yes
+               use_ubsan=yes
+diff --git a/core/math/math_defs.h b/core/math/math_defs.h
+index 4213b810a2..3a281b4040 100644
+--- a/core/math/math_defs.h
++++ b/core/math/math_defs.h
+@@ -112,7 +112,8 @@ enum InlineAlignment {
+ 	INLINE_ALIGNMENT_BOTTOM = INLINE_ALIGNMENT_BOTTOM_TO | INLINE_ALIGNMENT_TO_BOTTOM
+ };
+ 
+-enum Side {
++// A fixed underlying type also permits validating out-of-range values at API boundaries.
++enum Side : uint32_t {
+ 	SIDE_LEFT,
+ 	SIDE_TOP,
+ 	SIDE_RIGHT,
+diff --git a/core/variant/variant_op.h b/core/variant/variant_op.h
+index db63e2c51b..1803bd7c6c 100644
+--- a/core/variant/variant_op.h
++++ b/core/variant/variant_op.h
+@@ -35,6 +35,9 @@
+ #include "core/variant/variant.h"
+ #include "core/variant/variant_internal.h"
+ 
++#include <cmath>
++#include <type_traits>
++
+ template <typename Evaluator>
+ class CommonEvaluate {
+ public:
+@@ -120,12 +123,26 @@ public:
+ 
+ template <typename R, typename A, typename B>
+ class OperatorEvaluatorDiv : public CommonEvaluate<OperatorEvaluatorDiv<R, A, B>> {
++	static inline R divide(const A &p_left, const B &p_right) {
++		if constexpr (std::is_floating_point_v<R>) {
++			// Scalar floating-point division accepts zero divisors. Produce its
++			// IEEE result explicitly, including NaN and the sign of negative zero.
++			if (unlikely(p_right == 0)) {
++				if (p_left == 0 || Math::is_nan(double(p_left))) {
++					return Math::NaN;
++				}
++				return std::copysign(Math::INF, double(p_left)) * std::copysign(1.0, double(p_right));
++			}
++		}
++		return p_left / p_right;
++	}
++
+ public:
+ 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
+-		VariantInternalAccessor<R>::get(r_ret) = VariantInternalAccessor<A>::get(left) / VariantInternalAccessor<B>::get(right);
++		VariantInternalAccessor<R>::get(r_ret) = divide(VariantInternalAccessor<A>::get(left), VariantInternalAccessor<B>::get(right));
+ 	}
+ 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
+-		PtrToArg<R>::encode(PtrToArg<A>::convert(left) / PtrToArg<B>::convert(right), r_ret);
++		PtrToArg<R>::encode(divide(PtrToArg<A>::convert(left), PtrToArg<B>::convert(right)), r_ret);
+ 	}
+ 	using ReturnType = R;
+ };
+diff --git a/doc/classes/DisplayServer.xml b/doc/classes/DisplayServer.xml
+index 52657f7fb6..89f9eefaa1 100644
+--- a/doc/classes/DisplayServer.xml
++++ b/doc/classes/DisplayServer.xml
+@@ -1624,6 +1624,21 @@
+ 				Returns [code]true[/code] if the window background can be made transparent. This method returns [code]false[/code] if [member ProjectSettings.display/window/per_pixel_transparency/allowed] is set to [code]false[/code], or if transparency is not supported by the renderer or OS compositor.
+ 			</description>
+ 		</method>
++		<method name="key">
++			<return type="void" />
++			<param index="0" name="key" type="int" enum="Key" />
++			<param index="1" name="char" type="int" />
++			<param index="2" name="unshifted" type="int" enum="Key" />
++			<param index="3" name="physical" type="int" enum="Key" />
++			<param index="4" name="modifiers" type="int" enum="KeyModifierMask" is_bitfield="true" />
++			<param index="5" name="pressed" type="bool" />
++			<param index="6" name="location" type="int" enum="KeyLocation" />
++			<param index="7" name="window" type="int" />
++			<description>
++				Forwards a keyboard event from the embedding host to the specified window. [param char] is the Unicode character, [param unshifted] is the key label, and [param physical] identifies the physical key. [param modifiers] contains the active modifier keys.
++				[b]Note:[/b] This method is implemented only by the embedded display server.
++			</description>
++		</method>
+ 		<method name="keyboard_get_current_layout" qualifiers="const">
+ 			<return type="int" />
+ 			<description>
+@@ -1678,6 +1693,20 @@
+ 				[b]Note:[/b] This method is implemented on Linux (X11/Wayland), macOS and Windows.
+ 			</description>
+ 		</method>
++		<method name="mouse_button">
++			<return type="void" />
++			<param index="0" name="x" type="int" />
++			<param index="1" name="y" type="int" />
++			<param index="2" name="mouse_button_index" type="int" enum="MouseButton" />
++			<param index="3" name="pressed" type="bool" />
++			<param index="4" name="double_click" type="bool" />
++			<param index="5" name="cancelled" type="bool" />
++			<param index="6" name="window" type="int" />
++			<description>
++				Forwards a mouse button event from the embedding host to the specified window at window-local coordinates [param x] and [param y]. [param cancelled] indicates that the host canceled the event.
++				[b]Note:[/b] This method is implemented only by the embedded display server.
++			</description>
++		</method>
+ 		<method name="mouse_get_button_state" qualifiers="const">
+ 			<return type="int" enum="MouseButtonMask" is_bitfield="true" />
+ 			<description>
+@@ -1696,6 +1725,18 @@
+ 				Returns the mouse cursor's current position in screen coordinates.
+ 			</description>
+ 		</method>
++		<method name="mouse_motion">
++			<return type="void" />
++			<param index="0" name="prev_x" type="int" />
++			<param index="1" name="prev_y" type="int" />
++			<param index="2" name="x" type="int" />
++			<param index="3" name="y" type="int" />
++			<param index="4" name="window" type="int" />
++			<description>
++				Forwards mouse motion from the embedding host to the specified window. All coordinates are window-local; relative motion is computed from the previous and current positions.
++				[b]Note:[/b] This method is implemented only by the embedded display server.
++			</description>
++		</method>
+ 		<method name="mouse_set_mode">
+ 			<return type="void" />
+ 			<param index="0" name="mouse_mode" type="int" enum="DisplayServer.MouseMode" />
+@@ -2010,6 +2051,34 @@
+ 				[b]Note:[/b] This method is implemented only on Windows.
+ 			</description>
+ 		</method>
++		<method name="touch_drag">
++			<return type="void" />
++			<param index="0" name="idx" type="int" />
++			<param index="1" name="prev_x" type="int" />
++			<param index="2" name="prev_y" type="int" />
++			<param index="3" name="x" type="int" />
++			<param index="4" name="y" type="int" />
++			<param index="5" name="pressure" type="float" />
++			<param index="6" name="tilt" type="Vector2" />
++			<param index="7" name="window" type="int" />
++			<description>
++				Forwards a touch drag event from the embedding host to the specified window. [param idx] identifies the touch; the previous and current positions use window-local coordinates. [param pressure] and [param tilt] describe the touch pressure and pen tilt.
++				[b]Note:[/b] This method is implemented only by the embedded display server.
++			</description>
++		</method>
++		<method name="touch_press">
++			<return type="void" />
++			<param index="0" name="idx" type="int" />
++			<param index="1" name="x" type="int" />
++			<param index="2" name="y" type="int" />
++			<param index="3" name="pressed" type="bool" />
++			<param index="4" name="double_click" type="bool" />
++			<param index="5" name="window" type="int" />
++			<description>
++				Forwards a touch press or release from the embedding host to the specified window at window-local coordinates [param x] and [param y]. [param idx] identifies the touch and [param double_click] indicates a double tap.
++				[b]Note:[/b] This method is implemented only by the embedded display server.
++			</description>
++		</method>
+ 		<method name="tts_get_voices" qualifiers="const">
+ 			<return type="Dictionary[]" />
+ 			<description>
+diff --git a/doc/classes/Window.xml b/doc/classes/Window.xml
+index 26c9f763ed..4291e5935d 100644
+--- a/doc/classes/Window.xml
++++ b/doc/classes/Window.xml
+@@ -122,6 +122,12 @@
+ 				Returns layout direction and text writing direction.
+ 			</description>
+ 		</method>
++		<method name="get_native_surface">
++			<return type="RenderingNativeSurface" />
++			<description>
++				Returns the native surface assigned to this window, or [code]null[/code] if no surface is assigned.
++			</description>
++		</method>
+ 		<method name="get_output_max_linear_value" qualifiers="const">
+ 			<return type="float" />
+ 			<description>
+@@ -577,6 +583,14 @@
+ 				Sets layout direction and text writing direction. Right-to-left layouts are necessary for certain languages (e.g. Arabic and Hebrew).
+ 			</description>
+ 		</method>
++		<method name="set_native_surface">
++			<return type="void" />
++			<param index="0" name="native_surface" type="RenderingNativeSurface" />
++			<description>
++				Assigns a rendering surface provided by the embedding host. The window keeps a reference to [param native_surface]. Replacing an attached surface tears down the old window before creating one for the new surface. Pass [code]null[/code] to clear the assigned surface.
++				[b]Note:[/b] Call this method on the Godot main thread. Host resources must remain valid until the embedded display server has completed detaching the surface.
++			</description>
++		</method>
+ 		<method name="set_taskbar_progress_state">
+ 			<return type="void" />
+ 			<param index="0" name="state" type="int" enum="DisplayServer.ProgressState" />
+diff --git a/modules/bmp/image_loader_bmp.cpp b/modules/bmp/image_loader_bmp.cpp
+index 1804d73a69..ab3066017f 100644
+--- a/modules/bmp/image_loader_bmp.cpp
++++ b/modules/bmp/image_loader_bmp.cpp
+@@ -75,7 +75,7 @@ Error ImageLoaderBMP::convert_to_image(Ref<Image> p_image,
+ 		uint8_t *write_buffer = data_w;
+ 
+ 		const uint32_t width_bytes = (width * bits_per_pixel + 7) / 8;
+-		const uint32_t line_width = (width_bytes + 3) & ~3; // Padded to 4 bytes.
++		const uint32_t line_width = (width_bytes + 3u) & ~3u; // Padded to 4 bytes.
+ 
+ 		const uint8_t *line = p_buffer + (line_width * (height - 1));
+ 		const uint8_t *end_buffer = p_buffer + p_header.bmp_file_header.bmp_file_size - p_header.bmp_file_header.bmp_file_offset;
+diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
+index f9f9567ec2..a035f0e091 100644
+--- a/modules/gdscript/gdscript.cpp
++++ b/modules/gdscript/gdscript.cpp
+@@ -1976,7 +1976,7 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
+ 	const StringName &notification_str = GDScriptLanguage::get_singleton()->strings._notification;
+ 
+ 	LocalVector<GDScript *> script_stack;
+-	uint32_t script_count = 0;
++	int script_count = 0;
+ 	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr(), ++script_count) {
+ 		script_stack.push_back(sptr);
+ 	}
+diff --git a/modules/gdscript/gdscript_vm.cpp b/modules/gdscript/gdscript_vm.cpp
+index 601989768b..7bcaea6c68 100644
+--- a/modules/gdscript/gdscript_vm.cpp
++++ b/modules/gdscript/gdscript_vm.cpp
+@@ -805,15 +805,16 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
+ 						if (_code_ptr[ip + 5] == 0) {
+ 							_code_ptr[ip + 5] = actual_signature;
+ 							_code_ptr[ip + 6] = static_cast<int>(ret_type);
+-							Variant::ValidatedOperatorEvaluator *tmp = reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 7]);
+-							*tmp = op_func;
++							// Bytecode words need not be aligned for a function pointer.
++							memcpy(&_code_ptr[ip + 7], &op_func, sizeof(op_func));
+ 						}
+ 					}
+ 					initializer_mutex.unlock();
+ 				} else if (likely(op_signature == actual_signature)) {
+ 					// If the signature matches, we can use the optimized path.
+ 					Variant::Type ret_type = static_cast<Variant::Type>(_code_ptr[ip + 6]);
+-					Variant::ValidatedOperatorEvaluator op_func = *reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 7]);
++					Variant::ValidatedOperatorEvaluator op_func;
++					memcpy(&op_func, &_code_ptr[ip + 7], sizeof(op_func));
+ 
+ 					// Make sure the return value has the correct type.
+ 					VariantInternal::initialize(dst, ret_type);
+diff --git a/modules/gltf/gltf_document.cpp b/modules/gltf/gltf_document.cpp
+index d9614bc335..d1519dcd82 100644
+--- a/modules/gltf/gltf_document.cpp
++++ b/modules/gltf/gltf_document.cpp
+@@ -6793,13 +6793,13 @@ Error GLTFDocument::_serialize_file(Ref<GLTFState> p_state, const String p_path)
+ 		String json_string = JSON::stringify(p_state->json, "", true, true);
+ 		CharString cs = json_string.utf8();
+ 		uint64_t text_data_length = cs.length();
+-		uint64_t text_chunk_length = ((text_data_length + 3) & (~3));
++		uint64_t text_chunk_length = ((text_data_length + 3) & (~uint64_t(3)));
+ 		uint64_t total_file_length = header_size + chunk_header_size + text_chunk_length;
+ 		uint64_t binary_data_length = 0;
+ 		uint64_t binary_chunk_length = 0;
+ 		if (p_state->buffers.size() > 0) {
+ 			binary_data_length = p_state->buffers[0].size();
+-			binary_chunk_length = ((binary_data_length + 3) & (~3));
++			binary_chunk_length = ((binary_data_length + 3) & (~uint64_t(3)));
+ 			const uint64_t file_length_with_buffer = total_file_length + chunk_header_size + binary_chunk_length;
+ 			// Check if the file length with the buffer is greater than glTF's maximum of 4 GiB.
+ 			// If it is, we can't write the buffer into the file, but can write it separately.
+diff --git a/modules/mbedtls/crypto_mbedtls.cpp b/modules/mbedtls/crypto_mbedtls.cpp
+index b0483381c0..1af7f7d0df 100644
+--- a/modules/mbedtls/crypto_mbedtls.cpp
++++ b/modules/mbedtls/crypto_mbedtls.cpp
+@@ -514,7 +514,9 @@ Vector<uint8_t> CryptoMbedTLS::encrypt(Ref<CryptoKey> p_key, const Vector<uint8_
+ 	int ret = mbedtls_pk_encrypt(&(key->pkey), p_plaintext.ptr(), p_plaintext.size(), buf, &size, sizeof(buf), mbedtls_ctr_drbg_random, &ctr_drbg);
+ 	ERR_FAIL_COND_V_MSG(ret, out, "Error while encrypting: " + itos(ret));
+ 	out.resize(size);
+-	memcpy(out.ptrw(), buf, size);
++	if (size > 0) {
++		memcpy(out.ptrw(), buf, size);
++	}
+ 	return out;
+ }
+ 
+@@ -528,6 +530,8 @@ Vector<uint8_t> CryptoMbedTLS::decrypt(Ref<CryptoKey> p_key, const Vector<uint8_
+ 	int ret = mbedtls_pk_decrypt(&(key->pkey), p_ciphertext.ptr(), p_ciphertext.size(), buf, &size, sizeof(buf), mbedtls_ctr_drbg_random, &ctr_drbg);
+ 	ERR_FAIL_COND_V_MSG(ret, out, "Error while decrypting: " + itos(ret));
+ 	out.resize(size);
+-	memcpy(out.ptrw(), buf, size);
++	if (size > 0) {
++		memcpy(out.ptrw(), buf, size);
++	}
+ 	return out;
+ }
+diff --git a/modules/regex/regex.cpp b/modules/regex/regex.cpp
+index 4d199515f5..0c74de3bee 100644
+--- a/modules/regex/regex.cpp
++++ b/modules/regex/regex.cpp
+@@ -238,8 +238,8 @@ Ref<RegExMatch> RegEx::search(const String &p_subject, int p_offset, int p_end)
+ 	result->data.resize(size);
+ 
+ 	for (uint32_t i = 0; i < size; i++) {
+-		result->data.write[i].start = ovector[i * 2];
+-		result->data.write[i].end = ovector[i * 2 + 1];
++		result->data.write[i].start = ovector[i * 2] == PCRE2_UNSET ? -1 : int(ovector[i * 2]);
++		result->data.write[i].end = ovector[i * 2 + 1] == PCRE2_UNSET ? -1 : int(ovector[i * 2 + 1]);
+ 	}
+ 
+ 	pcre2_match_data_free_32(match);
+diff --git a/modules/tga/image_loader_tga.cpp b/modules/tga/image_loader_tga.cpp
+index 2446b036d0..439b668dcc 100644
+--- a/modules/tga/image_loader_tga.cpp
++++ b/modules/tga/image_loader_tga.cpp
+@@ -100,12 +100,12 @@ Error ImageLoaderTGA::convert_to_image(Ref<Image> p_image, const uint8_t *p_buff
+ 	uint32_t height = p_header.image_height;
+ 	tga_origin_e origin = static_cast<tga_origin_e>((p_header.image_descriptor & TGA_ORIGIN_MASK) >> TGA_ORIGIN_SHIFT);
+ 	uint8_t alpha_bits = p_header.image_descriptor & TGA_IMAGE_DESCRIPTOR_ALPHA_MASK;
+-	uint32_t x_start;
++	int32_t x_start;
+ 	int32_t x_step;
+-	uint32_t x_end;
+-	uint32_t y_start;
++	int32_t x_end;
++	int32_t y_start;
+ 	int32_t y_step;
+-	uint32_t y_end;
++	int32_t y_end;
+ 
+ 	if (origin == TGA_ORIGIN_TOP_LEFT || origin == TGA_ORIGIN_TOP_RIGHT) {
+ 		y_start = 0;
+@@ -132,8 +132,8 @@ Error ImageLoaderTGA::convert_to_image(Ref<Image> p_image, const uint8_t *p_buff
+ 	uint8_t *image_data_w = image_data.ptrw();
+ 
+ 	size_t i = 0;
+-	uint32_t x = x_start;
+-	uint32_t y = y_start;
++	int32_t x = x_start;
++	int32_t y = y_start;
+ 
+ 	if (p_header.pixel_depth == 8) {
+ 		if (p_is_monochrome) {
+diff --git a/scene/3d/camera_3d.cpp b/scene/3d/camera_3d.cpp
+index fa7cf3b7b3..c11e35ebd2 100644
+--- a/scene/3d/camera_3d.cpp
++++ b/scene/3d/camera_3d.cpp
+@@ -776,9 +776,9 @@ void Camera3D::set_cull_mask_value(int p_layer_number, bool p_value) {
+ 	ERR_FAIL_COND_MSG(p_layer_number > 20, "Render layer number must be between 1 and 20 inclusive.");
+ 	uint32_t mask = get_cull_mask();
+ 	if (p_value) {
+-		mask |= 1 << (p_layer_number - 1);
++		mask |= 1u << (p_layer_number - 1);
+ 	} else {
+-		mask &= ~(1 << (p_layer_number - 1));
++		mask &= ~(1u << (p_layer_number - 1));
+ 	}
+ 	set_cull_mask(mask);
+ }
+diff --git a/scene/main/viewport.cpp b/scene/main/viewport.cpp
+index 54f9f2c446..4a6ed33fad 100644
+--- a/scene/main/viewport.cpp
++++ b/scene/main/viewport.cpp
+@@ -2686,7 +2686,7 @@ void Viewport::_gui_update_mouse_over() {
+ 	}
+ 
+ 	// Send Mouse Enter notifications.
+-	for (int i = needs_enter.size() - 1; i >= 0; i--) {
++	for (int i = int(needs_enter.size()) - 1; i >= 0; i--) {
+ 		Control *ctrl = ObjectDB::get_instance<Control>(needs_enter[i]);
+ 		if (ctrl) {
+ 			ctrl->notification(Control::NOTIFICATION_MOUSE_ENTER);
+@@ -3378,7 +3378,7 @@ void Viewport::_update_mouse_over(Vector2 p_pos) {
+ 			gui.sending_mouse_enter_exit_notifications = true;
+ 
+ 			// Send Mouse Enter notifications to parents first.
+-			for (int i = over_ancestors.size() - 1; i >= 0; i--) {
++			for (int i = int(over_ancestors.size()) - 1; i >= 0; i--) {
+ 				Control *ctrl = ObjectDB::get_instance<Control>(over_ancestors[i]);
+ 				if (ctrl) {
+ 					gui.mouse_over_hierarchy.push_back(over_ancestors[i]);
+diff --git a/scene/resources/audio_stream_wav.cpp b/scene/resources/audio_stream_wav.cpp
+index 3cad3033a1..f06ca680b2 100644
+--- a/scene/resources/audio_stream_wav.cpp
++++ b/scene/resources/audio_stream_wav.cpp
+@@ -1133,10 +1133,10 @@ Ref<AudioStreamWAV> AudioStreamWAV::load_from_buffer(const Vector<uint8_t> &p_st
+ 			for (int i = 0; i < ds; i++) {
+ 				if (is16) {
+ 					int16_t v = CLAMP(data[i] * 32768, -32768, 32767);
+-					encode_uint16(v, &w[i * 2]);
++					encode_uint16(uint16_t(v), &w[i * 2]);
+ 				} else {
+ 					int8_t v = CLAMP(data[i] * 128, -128, 127);
+-					w[i] = v;
++					w[i] = uint8_t(v);
+ 				}
+ 			}
+ 		}
+diff --git a/scene/resources/packed_scene.cpp b/scene/resources/packed_scene.cpp
+index 49a7248817..71e7bf27b8 100644
+--- a/scene/resources/packed_scene.cpp
++++ b/scene/resources/packed_scene.cpp
+@@ -1318,7 +1318,7 @@ Error SceneState::_parse_connections(Node *p_owner, Node *p_node, HashMap<String
+ 			cd.to = target_id;
+ 			cd.method = _nm_get_string(base_callable.get_method(), name_map);
+ 			cd.signal = _nm_get_string(c.signal.get_name(), name_map);
+-			cd.flags = c.flags & ~CONNECT_INHERITED; // Do not store inherited.
++			cd.flags = c.flags & ~uint32_t(CONNECT_INHERITED); // Do not store inherited.
+ 			cd.unbinds = unbinds;
+ 
+ 			for (int i = 0; i < binds.size(); i++) {
+diff --git a/scene/resources/style_box_flat.cpp b/scene/resources/style_box_flat.cpp
+index 24d784d922..7973367ac6 100644
+--- a/scene/resources/style_box_flat.cpp
++++ b/scene/resources/style_box_flat.cpp
+@@ -439,7 +439,8 @@ inline void draw_rounded_rectangle(Vector<Vector2> &verts, Vector<int> &indices,
+ inline void adapt_values(int p_index_a, int p_index_b, real_t *adapted_values, const real_t *p_values, const real_t p_width, const real_t p_max_a, const real_t p_max_b) {
+ 	real_t value_a = p_values[p_index_a];
+ 	real_t value_b = p_values[p_index_b];
+-	real_t factor = MIN(1.0, p_width / (value_a + value_b));
++	real_t total = value_a + value_b;
++	real_t factor = total > 0 ? MIN(1.0, p_width / total) : 1.0;
+ 	adapted_values[p_index_a] = MIN(MIN(value_a * factor, p_max_a), adapted_values[p_index_a]);
+ 	adapted_values[p_index_b] = MIN(MIN(value_b * factor, p_max_b), adapted_values[p_index_b]);
+ }
+diff --git a/tests/core/io/test_image.cpp b/tests/core/io/test_image.cpp
+index 59d90e0df0..296b872328 100644
+--- a/tests/core/io/test_image.cpp
++++ b/tests/core/io/test_image.cpp
+@@ -40,6 +40,64 @@ TEST_FORCE_LINK(test_image)
+ 
+ namespace TestImage {
+ 
++#ifdef MODULE_TGA_ENABLED
++TEST_CASE("[Image] TGA decodes all four image origins") {
++	// Four BGR pixels in stream order: red, green, blue, white.
++	const uint8_t tga[] = {
++		0,
++		0,
++		2,
++		0,
++		0,
++		0,
++		0,
++		0,
++		0,
++		0,
++		0,
++		0,
++		2,
++		0,
++		2,
++		0,
++		24,
++		0,
++		0,
++		0,
++		255,
++		0,
++		255,
++		0,
++		255,
++		0,
++		0,
++		255,
++		255,
++		255,
++	};
++	const Color colors[] = { Color(1, 0, 0), Color(0, 1, 0), Color(0, 0, 1), Color(1, 1, 1) };
++	const int expected[4][4] = {
++		{ 2, 3, 0, 1 }, // Bottom left.
++		{ 3, 2, 1, 0 }, // Bottom right.
++		{ 0, 1, 2, 3 }, // Top left.
++		{ 1, 0, 3, 2 }, // Top right.
++	};
++	for (int origin = 0; origin < 4; origin++) {
++		PackedByteArray data;
++		data.resize(sizeof(tga));
++		memcpy(data.ptrw(), tga, sizeof(tga));
++		data.set(17, uint8_t(origin << 4));
++		Ref<Image> image = memnew(Image());
++		REQUIRE(image->load_tga_from_buffer(data) == OK);
++		REQUIRE(image->get_width() == 2);
++		REQUIRE(image->get_height() == 2);
++		for (int i = 0; i < 4; i++) {
++			CHECK(image->get_pixel(i % 2, i / 2) == colors[expected[origin][i]]);
++		}
++	}
++}
++#endif
++
+ TEST_CASE("[Image] Instantiation") {
+ 	Ref<Image> image = memnew(Image(8, 4, false, Image::FORMAT_RGBA8));
+ 	CHECK_MESSAGE(
+diff --git a/tests/core/io/test_ip_address.cpp b/tests/core/io/test_ip_address.cpp
+index 1f006ada5e..6dff97e29d 100644
+--- a/tests/core/io/test_ip_address.cpp
++++ b/tests/core/io/test_ip_address.cpp
+@@ -134,7 +134,7 @@ TEST_CASE("[IPAddress] IPv4 Parsing") {
+ 		return memcmp(IPAddress(l_ip).get_ipv4(), &l_test, 4) == 0 && IPTester::test_v4(l_ip, true);
+ 	};
+ 	CHECK(test_ip("127.0.0.1", 2130706433));
+-	CHECK(test_ip("255.0.0.0", 255 << 24));
++	CHECK(test_ip("255.0.0.0", 255u << 24));
+ 	CHECK(test_ip("0.255.0.0", 255 << 16));
+ 	CHECK(test_ip("0.0.255.0", 255 << 8));
+ 	CHECK(test_ip("0.0.0.255", 255));
+diff --git a/tests/core/math/test_expression.cpp b/tests/core/math/test_expression.cpp
+index 30c6561591..70eba7f1a4 100644
+--- a/tests/core/math/test_expression.cpp
++++ b/tests/core/math/test_expression.cpp
+@@ -36,6 +36,41 @@ TEST_FORCE_LINK(test_expression)
+ 
+ namespace TestExpression {
+ 
++TEST_CASE("[Expression] Floating division preserves IEEE zero-divisor results") {
++	struct DivisionCase {
++		double left;
++		double right;
++		double expected;
++	};
++	const DivisionCase cases[] = {
++		{ 1.0, 0.0, Math::INF },
++		{ -1.0, 0.0, -Math::INF },
++		{ 1.0, -0.0, -Math::INF },
++		{ -1.0, -0.0, Math::INF },
++		{ 0.0, 0.0, Math::NaN },
++		{ Math::NaN, 0.0, Math::NaN },
++		{ Math::INF, 0.0, Math::INF },
++		{ 6.0, 2.0, 3.0 },
++	};
++	for (const DivisionCase &division : cases) {
++		Variant left = division.left;
++		Variant right = division.right;
++		Variant result;
++		bool valid = false;
++		Variant::evaluate(Variant::OP_DIVIDE, left, right, result, valid);
++		CHECK(valid);
++		CHECK(Math::is_same(double(result), division.expected));
++
++		result = 0.0;
++		Variant::get_validated_operator_evaluator(Variant::OP_DIVIDE, Variant::FLOAT, Variant::FLOAT)(&left, &right, &result);
++		CHECK(Math::is_same(double(result), division.expected));
++
++		double ptr_result = 0.0;
++		Variant::get_ptr_operator_evaluator(Variant::OP_DIVIDE, Variant::FLOAT, Variant::FLOAT)(&division.left, &division.right, &ptr_result);
++		CHECK(Math::is_same(ptr_result, division.expected));
++	}
++}
++
+ TEST_CASE("[Expression] Integer arithmetic") {
+ 	Expression expression;
+ 
+diff --git a/tests/core/object/test_method_bind.cpp b/tests/core/object/test_method_bind.cpp
+index f88ab828ee..7b7a0ad4d8 100644
+--- a/tests/core/object/test_method_bind.cpp
++++ b/tests/core/object/test_method_bind.cpp
+@@ -127,22 +127,22 @@ public:
+ 			test_valid[i] = false;
+ 		}
+ 		//regular
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		call("test_method");
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		call("test_method_args", test_num);
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		call("test_methodc");
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		call("test_methodc_args", test_num);
+ 		//return
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		test_valid[TEST_METHODR] = int(call("test_methodr")) == test_num && test_valid[TEST_METHODR];
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		test_valid[TEST_METHODR_ARGS] = int(call("test_methodr_args", test_num)) == test_num && test_valid[TEST_METHODR_ARGS];
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		test_valid[TEST_METHODRC] = int(call("test_methodrc")) == test_num && test_valid[TEST_METHODRC];
+-		test_num = Math::rand();
++		test_num = int(Math::rand());
+ 		test_valid[TEST_METHODRC_ARGS] = int(call("test_methodrc_args", test_num)) == test_num && test_valid[TEST_METHODRC_ARGS];
+ 
+ 		call("test_method_default_args", 1, 2, 3, 4);
+diff --git a/tests/core/templates/test_rid.cpp b/tests/core/templates/test_rid.cpp
+index e812fbc5e3..69837a1d7c 100644
+--- a/tests/core/templates/test_rid.cpp
++++ b/tests/core/templates/test_rid.cpp
+@@ -166,7 +166,7 @@ TEST_CASE("[RID_Owner] Thread safety") {
+ 							RID_OwnerTester *rot = (RID_OwnerTester *)p_data;
+ 
+ 							auto _compute_thread_unique_byte = [](uint32_t p_idx) -> char {
+-								return ((p_idx & 0xff) ^ (0b11111110 << (p_idx % 8)));
++								return char(((p_idx & 0xff) ^ (0b11111110 << (p_idx % 8))) & 0xff);
+ 							};
+ 
+ 							// 1. Each thread gets a zero-based index.
+diff --git a/tests/scene/test_audio_stream_wav.cpp b/tests/scene/test_audio_stream_wav.cpp
+index 287082e99b..e37eb078c7 100644
+--- a/tests/scene/test_audio_stream_wav.cpp
++++ b/tests/scene/test_audio_stream_wav.cpp
+@@ -76,7 +76,7 @@ Vector<uint8_t> gen_pcm8_test(float wav_rate, int wav_count, bool stereo) {
+ 		// Map sin wave to full range of 8-bit values.
+ 		uint8_t wav_8bit = Math::fast_ftoi(((wav + 1) / 2) * UINT8_MAX);
+ 		// Unlike the .wav format, AudioStreamWAV expects signed 8-bit wavs.
+-		uint8_t wav_8bit_signed = wav_8bit - (INT8_MAX + 1);
++		uint8_t wav_8bit_signed = uint8_t(wav_8bit - (INT8_MAX + 1));
+ 		write_ptr[i] = wav_8bit_signed;
+ 	}
+ 
+@@ -104,7 +104,7 @@ Vector<uint8_t> gen_pcm16_test(float wav_rate, int wav_count, bool stereo) {
+ 		// Map sin wave to full range of 16-bit values.
+ 		uint16_t wav_16bit = Math::fast_ftoi(((wav + 1) / 2) * UINT16_MAX);
+ 		// The .wav format expects wavs larger than 8 bits to be signed.
+-		uint16_t wav_16bit_signed = wav_16bit - (INT16_MAX + 1);
++		uint16_t wav_16bit_signed = uint16_t(wav_16bit - (INT16_MAX + 1));
+ 		encode_uint16(wav_16bit_signed, write_ptr + (i * 2));
+ 	}
+ 
+diff --git a/tests/scene/test_primitives.cpp b/tests/scene/test_primitives.cpp
+index 530acb74fd..8b719fd538 100644
+--- a/tests/scene/test_primitives.cpp
++++ b/tests/scene/test_primitives.cpp
+@@ -131,8 +131,8 @@ TEST_CASE("[SceneTree][Primitive][Capsule] Capsule Primitive") {
+ 			Vector<Vector3> normals = data[RSE::ARRAY_NORMAL];
+ 			for (int ii = 0; ii < points.size(); ++ii) {
+ 				float point_dist_from_yaxis = Math::sqrt(points[ii].x * points[ii].x + points[ii].z * points[ii].z);
+-				Vector3 yaxis_to_point{ points[ii].x / point_dist_from_yaxis, 0.f, points[ii].z / point_dist_from_yaxis };
+ 				if (normals[ii].y == 0.f) {
++					Vector3 yaxis_to_point{ points[ii].x / point_dist_from_yaxis, 0.f, points[ii].z / point_dist_from_yaxis };
+ 					float mag_of_normal = Math::sqrt(normals[ii].x * normals[ii].x + normals[ii].z * normals[ii].z);
+ 					Vector3 normalized_normal = normals[ii] / mag_of_normal;
+ 					CHECK_MESSAGE(point_dist_from_yaxis == doctest::Approx(radius),
+diff --git a/thirdparty/README.md b/thirdparty/README.md
+index 38469b6863..e5ad91f0e6 100644
+--- a/thirdparty/README.md
++++ b/thirdparty/README.md
+@@ -1097,6 +1097,8 @@ Files extracted from upstream source:
+ Patches:
+ 
+ - `0001-let-delete-be-delete.patch` ([GH-116024](https://github.com/godotengine/godot/pull/116024))
++- `0002-fix-sanitizer-pixel-and-bezier-math.patch`: use unsigned channel packing
++  and handle the linear derivative of a degenerate cubic without dividing by zero.
+ 
+ 
+ ## tinyexr
+diff --git a/thirdparty/thorvg/patches/0002-fix-sanitizer-pixel-and-bezier-math.patch b/thirdparty/thorvg/patches/0002-fix-sanitizer-pixel-and-bezier-math.patch
+new file mode 100644
+index 0000000000..6ac741b6e4
+--- /dev/null
++++ b/thirdparty/thorvg/patches/0002-fix-sanitizer-pixel-and-bezier-math.patch
+@@ -0,0 +1,68 @@
++diff --git a/thirdparty/thorvg/src/common/tvgMath.cpp b/thirdparty/thorvg/src/common/tvgMath.cpp
++index a919efabed..abb0a88caa 100644
++--- a/thirdparty/thorvg/src/common/tvgMath.cpp
+++++ b/thirdparty/thorvg/src/common/tvgMath.cpp
++@@ -450,7 +450,15 @@ void Bezier::bounds(BBox& box, const Point& start, const Point& ctrl1, const Poi
++         auto h = b * b - a * c;
++         if (h <= 0.0f) return;
++         h = sqrtf(h);
++-        float t[2] = {(-b - h) / a, (-b + h) / a};
+++        float t[2];
+++        if (a == 0.0f) {
+++            // The derivative is linear when the cubic coefficient vanishes.
+++            if (b == 0.0f) return;
+++            t[0] = t[1] = -c / (2.0f * b);
+++        } else {
+++            t[0] = (-b - h) / a;
+++            t[1] = (-b + h) / a;
+++        }
++         for (int i = 0; i < 2; ++i) {
++             if (t[i] <= 0.0f || t[i] >= 1.0f) continue;
++             auto s = 1.0f - t[i];
++diff --git a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
++index 0875c40b07..dbc9c61827 100644
++--- a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
+++++ b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
++@@ -395,7 +395,7 @@ static inline int32_t TO_SWCOORD(float val)
++ 
++ static inline uint32_t JOIN(uint8_t c0, uint8_t c1, uint8_t c2, uint8_t c3)
++ {
++-    return (c0 << 24 | c1 << 16 | c2 << 8 | c3);
+++    return (uint32_t(c0) << 24 | uint32_t(c1) << 16 | uint32_t(c2) << 8 | uint32_t(c3));
++ }
++ 
++ static inline uint32_t ALPHA_BLEND(uint32_t c, uint32_t a)
++diff --git a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
++index 63c965625e..1b571114de 100644
++--- a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
+++++ b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
++@@ -116,25 +116,25 @@ static inline uint8_t _argbLuma(uint8_t* c)
++ 
++ static inline uint8_t _abgrInvLuma(uint8_t* c)
++ {
++-    return ~_abgrLuma(c);
+++    return uint8_t(~_abgrLuma(c));
++ }
++ 
++ 
++ static inline uint8_t _argbInvLuma(uint8_t* c)
++ {
++-    return ~_argbLuma(c);
+++    return uint8_t(~_argbLuma(c));
++ }
++ 
++ 
++ static inline uint32_t _abgrJoin(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
++ {
++-    return (a << 24 | b << 16 | g << 8 | r);
+++    return (uint32_t(a) << 24 | uint32_t(b) << 16 | uint32_t(g) << 8 | uint32_t(r));
++ }
++ 
++ 
++ static inline uint32_t _argbJoin(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
++ {
++-    return (a << 24 | r << 16 | g << 8 | b);
+++    return (uint32_t(a) << 24 | uint32_t(r) << 16 | uint32_t(g) << 8 | uint32_t(b));
++ }
++ 
++ static inline bool _blending(const SwSurface* surface)
+diff --git a/thirdparty/thorvg/src/common/tvgMath.cpp b/thirdparty/thorvg/src/common/tvgMath.cpp
+index a919efabed..abb0a88caa 100644
+--- a/thirdparty/thorvg/src/common/tvgMath.cpp
++++ b/thirdparty/thorvg/src/common/tvgMath.cpp
+@@ -450,7 +450,15 @@ void Bezier::bounds(BBox& box, const Point& start, const Point& ctrl1, const Poi
+         auto h = b * b - a * c;
+         if (h <= 0.0f) return;
+         h = sqrtf(h);
+-        float t[2] = {(-b - h) / a, (-b + h) / a};
++        float t[2];
++        if (a == 0.0f) {
++            // The derivative is linear when the cubic coefficient vanishes.
++            if (b == 0.0f) return;
++            t[0] = t[1] = -c / (2.0f * b);
++        } else {
++            t[0] = (-b - h) / a;
++            t[1] = (-b + h) / a;
++        }
+         for (int i = 0; i < 2; ++i) {
+             if (t[i] <= 0.0f || t[i] >= 1.0f) continue;
+             auto s = 1.0f - t[i];
+diff --git a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
+index 0875c40b07..dbc9c61827 100644
+--- a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
++++ b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwCommon.h
+@@ -395,7 +395,7 @@ static inline int32_t TO_SWCOORD(float val)
+ 
+ static inline uint32_t JOIN(uint8_t c0, uint8_t c1, uint8_t c2, uint8_t c3)
+ {
+-    return (c0 << 24 | c1 << 16 | c2 << 8 | c3);
++    return (uint32_t(c0) << 24 | uint32_t(c1) << 16 | uint32_t(c2) << 8 | uint32_t(c3));
+ }
+ 
+ static inline uint32_t ALPHA_BLEND(uint32_t c, uint32_t a)
+diff --git a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
+index 63c965625e..1b571114de 100644
+--- a/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
++++ b/thirdparty/thorvg/src/renderer/sw_engine/tvgSwRaster.cpp
+@@ -116,25 +116,25 @@ static inline uint8_t _argbLuma(uint8_t* c)
+ 
+ static inline uint8_t _abgrInvLuma(uint8_t* c)
+ {
+-    return ~_abgrLuma(c);
++    return uint8_t(~_abgrLuma(c));
+ }
+ 
+ 
+ static inline uint8_t _argbInvLuma(uint8_t* c)
+ {
+-    return ~_argbLuma(c);
++    return uint8_t(~_argbLuma(c));
+ }
+ 
+ 
+ static inline uint32_t _abgrJoin(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+ {
+-    return (a << 24 | b << 16 | g << 8 | r);
++    return (uint32_t(a) << 24 | uint32_t(b) << 16 | uint32_t(g) << 8 | uint32_t(r));
+ }
+ 
+ 
+ static inline uint32_t _argbJoin(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+ {
+-    return (a << 24 | r << 16 | g << 8 | b);
++    return (uint32_t(a) << 24 | uint32_t(r) << 16 | uint32_t(g) << 8 | uint32_t(b));
+ }
+ 
+ static inline bool _blending(const SwSurface* surface)
+-- 
+2.55.0
+

@@ -1,0 +1,337 @@
+From 87f19ff06723be29d0633edbbca3e2cd5f633ddc Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Thu, 5 Nov 2026 23:16:04 +0200
+Subject: [PATCH 02/18] fix(ci): satisfy Godot style and typing checks
+
+---
+ .../display_server_apple_embedded.mm          | 12 +++---
+ drivers/apple_embedded/os_apple_embedded.mm   | 24 +++++------
+ main/main.cpp                                 |  6 +--
+ platform/android/os_android.cpp               |  2 +-
+ platform/ios/SCsub                            |  8 ++--
+ platform/visionos/api/api.cpp                 |  1 -
+ platform_methods.py                           | 14 ++++++-
+ servers/display/display_server_embedded.cpp   |  1 -
+ .../python_build/validate_libgodot_sources.py | 40 +++++++++++--------
+ 9 files changed, 63 insertions(+), 45 deletions(-)
+
+diff --git a/drivers/apple_embedded/display_server_apple_embedded.mm b/drivers/apple_embedded/display_server_apple_embedded.mm
+index fc96821530..050d47da8c 100644
+--- a/drivers/apple_embedded/display_server_apple_embedded.mm
++++ b/drivers/apple_embedded/display_server_apple_embedded.mm
+@@ -77,9 +77,9 @@ DisplayServerAppleEmbedded::DisplayServerAppleEmbedded(const String &p_rendering
+ 
+ #if defined(VULKAN_ENABLED)
+ 	if (rendering_driver == "vulkan") {
+-	#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		layer = [GDTAppDelegateService.viewController.godotView initializeRenderingForDriver:@"vulkan"];
+-	#endif
++#endif
+ 		if (!layer) {
+ 			ERR_FAIL_MSG("Failed to create iOS Vulkan rendering layer.");
+ 		}
+@@ -90,9 +90,9 @@ DisplayServerAppleEmbedded::DisplayServerAppleEmbedded(const String &p_rendering
+ #ifdef METAL_ENABLED
+ 	if (rendering_driver == "metal") {
+ 		if (@available(iOS 14.0, *)) {
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 			layer = [GDTAppDelegateService.viewController.godotView initializeRenderingForDriver:@"metal"];
+-		#endif
++#endif
+ 			apple_surface = RenderingNativeSurfaceApple::create((__bridge void *)layer);
+ 			rendering_context = apple_surface->create_rendering_context(rendering_driver);
+ 		} else {
+@@ -154,9 +154,9 @@ DisplayServerAppleEmbedded::DisplayServerAppleEmbedded(const String &p_rendering
+ #if defined(GLES3_ENABLED)
+ 	if (rendering_driver == "opengl3") {
+ 		CALayer<GDTDisplayLayer> *layer = nullptr;
+-	#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		layer = [GDTAppDelegateService.viewController.godotView initializeRenderingForDriver:@"opengl3"];
+-	#endif
++#endif
+ 
+ 		if (!layer) {
+ 			ERR_FAIL_MSG("Failed to create iOS OpenGLES rendering layer.");
+diff --git a/drivers/apple_embedded/os_apple_embedded.mm b/drivers/apple_embedded/os_apple_embedded.mm
+index 095ab2fe8c..09fb5147b8 100644
+--- a/drivers/apple_embedded/os_apple_embedded.mm
++++ b/drivers/apple_embedded/os_apple_embedded.mm
+@@ -782,19 +782,19 @@ void OS_AppleEmbedded::on_focus_out() {
+ 	if (is_focused) {
+ 		is_focused = false;
+ 
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		if (DisplayServerAppleEmbedded::get_singleton()) {
+ 			DisplayServerAppleEmbedded::get_singleton()->send_window_event(DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
+ 		}
+-		#endif
++#endif
+ 
+ 		if (OS::get_singleton()->get_main_loop()) {
+ 			OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_FOCUS_OUT);
+ 		}
+ 
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		[GDTAppDelegateService.viewController.godotView stopRendering];
+-		#endif
++#endif
+ 
+ 		audio_driver.stop();
+ 	}
+@@ -804,19 +804,19 @@ void OS_AppleEmbedded::on_focus_in() {
+ 	if (!is_focused) {
+ 		is_focused = true;
+ 
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		if (DisplayServerAppleEmbedded::get_singleton()) {
+ 			DisplayServerAppleEmbedded::get_singleton()->send_window_event(DisplayServerEnums::WINDOW_EVENT_FOCUS_IN);
+ 		}
+-		#endif
++#endif
+ 
+ 		if (OS::get_singleton()->get_main_loop()) {
+ 			OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN);
+ 		}
+ 
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		[GDTAppDelegateService.viewController.godotView startRendering];
+-		#endif
++#endif
+ 
+ 		audio_driver.start();
+ 	}
+@@ -825,7 +825,7 @@ void OS_AppleEmbedded::on_focus_in() {
+ void OS_AppleEmbedded::on_enter_background() {
+ 	// Do not check for is_focused, because on_focus_out will always be fired first by applicationWillResignActive.
+ 
+-	#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 	CameraServer *camera_server = CameraServer::get_singleton();
+ 	if (camera_server) {
+ 		camera_server->handle_application_pause();
+@@ -834,7 +834,7 @@ void OS_AppleEmbedded::on_enter_background() {
+ 	if (OS::get_singleton()->get_main_loop()) {
+ 		OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_PAUSED);
+ 	}
+-	#endif
++#endif
+ 
+ 	on_focus_out();
+ }
+@@ -843,7 +843,7 @@ void OS_AppleEmbedded::on_exit_background() {
+ 	if (!is_focused) {
+ 		on_focus_in();
+ 
+-		#ifndef LIBGODOT_ENABLED
++#ifndef LIBGODOT_ENABLED
+ 		if (OS::get_singleton()->get_main_loop()) {
+ 			OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_RESUMED);
+ 		}
+@@ -852,7 +852,7 @@ void OS_AppleEmbedded::on_exit_background() {
+ 		if (camera_server) {
+ 			camera_server->handle_application_resume();
+ 		}
+-		#endif
++#endif
+ 	}
+ }
+ 
+diff --git a/main/main.cpp b/main/main.cpp
+index 002a293c46..30ab6ef212 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -36,9 +36,9 @@
+ #include "core/crypto/crypto.h"
+ #include "core/debugger/engine_debugger.h"
+ #include "core/extension/extension_api_dump.h"
++#include "core/extension/gdextension.h"
+ #include "core/extension/gdextension_interface_dump.gen.h"
+ #include "core/extension/gdextension_interface_header_generator.h"
+-#include "core/extension/gdextension.h"
+ #include "core/extension/gdextension_manager.h"
+ #include "core/input/input.h"
+ #include "core/input/input_map.h"
+@@ -5393,8 +5393,8 @@ void Main::cleanup(bool p_force) {
+ 
+ #ifndef XR_DISABLED
+ 	if (xr_server) {
+-	memdelete(xr_server);
+-	xr_server = nullptr;
++		memdelete(xr_server);
++		xr_server = nullptr;
+ 	}
+ #endif // XR_DISABLED
+ 
+diff --git a/platform/android/os_android.cpp b/platform/android/os_android.cpp
+index f944cf26a7..cd7f008da3 100644
+--- a/platform/android/os_android.cpp
++++ b/platform/android/os_android.cpp
+@@ -61,8 +61,8 @@
+ #include "editor/run/game_view_plugin.h"
+ #endif
+ 
+-#include <dlfcn.h>
+ #include <android/native_window.h>
++#include <dlfcn.h>
+ #include <sys/system_properties.h>
+ 
+ const char *OS_Android::ANDROID_EXEC_PATH = "apk";
+diff --git a/platform/ios/SCsub b/platform/ios/SCsub
+index 272eba53c2..1599245269 100644
+--- a/platform/ios/SCsub
++++ b/platform/ios/SCsub
+@@ -8,7 +8,7 @@ from platform_methods import combine_libs_apple_embedded
+ Import("env")
+ 
+ common_ios_lib_files = [
+-	"os_ios.mm",
++    "os_ios.mm",
+ ]
+ 
+ ios_lib_files = [
+@@ -20,15 +20,15 @@ ios_lib_files = [
+ ]
+ 
+ ios_libgodot_files = [
+-	"libgodot_ios.mm",
++    "libgodot_ios.mm",
+ ]
+ 
+ env_ios = env.Clone()
+ 
+ if env["library_type"] != "executable":
+-	ios_sources = common_ios_lib_files + ios_libgodot_files
++    ios_sources = common_ios_lib_files + ios_libgodot_files
+ else:
+-	ios_sources = common_ios_lib_files + ios_lib_files
++    ios_sources = common_ios_lib_files + ios_lib_files
+ 
+ ios_lib = env_ios.add_library("ios", ios_sources)
+ 
+diff --git a/platform/visionos/api/api.cpp b/platform/visionos/api/api.cpp
+index e3cc2926b0..a50eadff4f 100644
+--- a/platform/visionos/api/api.cpp
++++ b/platform/visionos/api/api.cpp
+@@ -30,7 +30,6 @@
+ 
+ #include "api.h"
+ 
+-
+ #if defined(VISIONOS_ENABLED)
+ 
+ void register_visionos_api() {
+diff --git a/platform_methods.py b/platform_methods.py
+index e1bb8bbb2b..5574595b2b 100644
+--- a/platform_methods.py
++++ b/platform_methods.py
+@@ -17,7 +17,19 @@ compatibility_platform_aliases = {
+ }
+ 
+ # CPU architecture options.
+-architectures = ["x86_32", "x86_64", "x86_64h", "arm32", "arm64", "arm64h", "rv64", "ppc64", "wasm32", "wasm64", "loongarch64"]
++architectures = [
++    "x86_32",
++    "x86_64",
++    "x86_64h",
++    "arm32",
++    "arm64",
++    "arm64h",
++    "rv64",
++    "ppc64",
++    "wasm32",
++    "wasm64",
++    "loongarch64",
++]
+ architecture_aliases = {
+     "x86": "x86_32",
+     "x64": "x86_64",
+diff --git a/servers/display/display_server_embedded.cpp b/servers/display/display_server_embedded.cpp
+index d4bc9f4cd9..d040997d7e 100644
+--- a/servers/display/display_server_embedded.cpp
++++ b/servers/display/display_server_embedded.cpp
+@@ -642,7 +642,6 @@ void DisplayServerEmbedded::_detach_native_surface_on_render_thread(int64_t p_id
+ 		surface_detach_error = OK;
+ 	}
+ #endif
+-
+ }
+ 
+ int64_t DisplayServerEmbedded::window_get_native_handle(DisplayServerEnums::HandleType p_handle_type, DisplayServerEnums::WindowID p_window) const {
+diff --git a/tests/python_build/validate_libgodot_sources.py b/tests/python_build/validate_libgodot_sources.py
+index 6fee815c01..7b842f2c22 100644
+--- a/tests/python_build/validate_libgodot_sources.py
++++ b/tests/python_build/validate_libgodot_sources.py
+@@ -1,15 +1,14 @@
+-#!/usr/bin/env python3
+ """Check LibGodot source selection without running SCons, compilers or generators."""
+ 
+ import ast
+-from pathlib import Path
+ import unittest
+-
++from pathlib import Path
++from typing import Any
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ 
+-class SourceEnvironment(dict):
++class SourceEnvironment(dict[str, Any]):
+     def __init__(self, directory, library_type, rendering_device=True):
+         super().__init__(
+             library_type=library_type,
+@@ -77,23 +76,32 @@ def collect(script, library_type, rendering_device=True):
+         # The 4.7 helper configures builders; it returns no module objects.
+         return None
+ 
+-    exec(compile(tree, str(path), "exec"), {
+-        "env": env,
+-        "Import": lambda name: None,
+-        "SConscript": sconscript,
+-        "Glob": lambda pattern: list(path.parent.glob(pattern)),
+-        "Dir": lambda name: type("Directory", (), {"abspath": str(path.parent)})(),
+-        "setup_swift_builder": swift_builder,
+-        "combine_libs_apple_embedded": lambda: None,
+-        "generate_bundle": lambda: None,
+-    })
++    exec(
++        compile(tree, str(path), "exec"),
++        {
++            "env": env,
++            "Import": lambda name: None,
++            "SConscript": sconscript,
++            "Glob": lambda pattern: list(path.parent.glob(pattern)),
++            "Dir": lambda name: type("Directory", (), {"abspath": str(path.parent)})(),
++            "setup_swift_builder": swift_builder,
++            "combine_libs_apple_embedded": lambda: None,
++            "generate_bundle": lambda: None,
++        },
++    )
+     return env
+ 
+ 
+ class LibGodotSources(unittest.TestCase):
+     def test_rendering_sources(self):
+-        device_sources = {"rendering_device.cpp", "rendering_device_binds.cpp", "rendering_device_commons.cpp",
+-                          "rendering_device_driver.cpp", "rendering_device_graph.cpp", "rendering_shader_container.cpp"}
++        device_sources = {
++            "rendering_device.cpp",
++            "rendering_device_binds.cpp",
++            "rendering_device_commons.cpp",
++            "rendering_device_driver.cpp",
++            "rendering_device_graph.cpp",
++            "rendering_shader_container.cpp",
++        }
+         for rd in (False, True):
+             env = collect("servers/rendering/SCsub", "static_library", rd)
+             expected = set((ROOT / "servers/rendering").glob("*.cpp"))
+-- 
+2.55.0
+

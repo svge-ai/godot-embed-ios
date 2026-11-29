@@ -1,0 +1,81 @@
+From f02a9b14f525f46111afbf0d3679fdeff374aeb8 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 15:16:42 +0200
+Subject: [PATCH 12/18] fix: use unsigned Smaz hashing and initialize
+ translation entries
+
+---
+ core/string/optimized_translation.cpp            |  2 +-
+ thirdparty/README.md                             |  1 +
+ .../misc/patches/smaz-0002-unsigned-hash.patch   | 16 ++++++++++++++++
+ thirdparty/misc/smaz.c                           |  6 +++---
+ 4 files changed, 21 insertions(+), 4 deletions(-)
+ create mode 100644 thirdparty/misc/patches/smaz-0002-unsigned-hash.patch
+
+diff --git a/core/string/optimized_translation.cpp b/core/string/optimized_translation.cpp
+index 53cfec66ce..7088bfc9ef 100644
+--- a/core/string/optimized_translation.cpp
++++ b/core/string/optimized_translation.cpp
+@@ -257,7 +257,7 @@ StringName OptimizedTranslation::get_message(const StringName &p_src_text, const
+ 	h = hash(btptr[p + 1], str.get_data());
+ 
+ 	int idx = -1;
+-	BucketElement elem;
++	BucketElement elem = {};
+ 
+ 	for (int i = 0; i < bucket_size; i++) {
+ 		// Read from the backing array, not past a fixed-size struct member.
+diff --git a/thirdparty/README.md b/thirdparty/README.md
+index 3ac2b8eebb..3ae954a678 100644
+--- a/thirdparty/README.md
++++ b/thirdparty/README.md
+@@ -860,6 +860,7 @@ Collection of single-file libraries used in Godot components.
+   * Modifications: License included in header.
+   * Patches:
+     - `smaz-0001-write-string-warning.patch` ([GH-8572](https://github.com/godotengine/godot/pull/8572))
++    - `smaz-0002-unsigned-hash.patch`: Use explicit unsigned arithmetic for input-byte hashing, avoiding signed left-shift UB without changing compression output.
+ - `smolv.{cpp,h}`
+   * Upstream: https://github.com/aras-p/smol-v
+   * Version: git (9dd54c379ac29fa148cb1b829bb939ba7381d8f4, 2024)
+diff --git a/thirdparty/misc/patches/smaz-0002-unsigned-hash.patch b/thirdparty/misc/patches/smaz-0002-unsigned-hash.patch
+new file mode 100644
+index 0000000000..58422819bd
+--- /dev/null
++++ b/thirdparty/misc/patches/smaz-0002-unsigned-hash.patch
+@@ -0,0 +1,16 @@
++diff --git a/thirdparty/misc/smaz.c b/thirdparty/misc/smaz.c
++--- a/thirdparty/misc/smaz.c
+++++ b/thirdparty/misc/smaz.c
++@@ -99,9 +99,9 @@ int smaz_compress(const char *in, int inlen, char *out, int outlen) {
++         char *flush = NULL;
++         char *slot;
++ 
++-        h1 = h2 = in[0]<<3;
++-        if (inlen > 1) h2 += in[1];
++-        if (inlen > 2) h3 = h2^in[2];
+++        h1 = h2 = (unsigned int)in[0]<<3;
+++        if (inlen > 1) h2 += (unsigned int)in[1];
+++        if (inlen > 2) h3 = h2^(unsigned int)in[2];
++         if (j > inlen) j = inlen;
++ 
++         /* Try to lookup substrings into the hash table, starting from the
+diff --git a/thirdparty/misc/smaz.c b/thirdparty/misc/smaz.c
+index 555dfea844..942b6ec9af 100644
+--- a/thirdparty/misc/smaz.c
++++ b/thirdparty/misc/smaz.c
+@@ -99,9 +99,9 @@ int smaz_compress(const char *in, int inlen, char *out, int outlen) {
+         char *flush = NULL;
+         char *slot;
+ 
+-        h1 = h2 = in[0]<<3;
+-        if (inlen > 1) h2 += in[1];
+-        if (inlen > 2) h3 = h2^in[2];
++        h1 = h2 = (unsigned int)in[0]<<3;
++        if (inlen > 1) h2 += (unsigned int)in[1];
++        if (inlen > 2) h3 = h2^(unsigned int)in[2];
+         if (j > inlen) j = inlen;
+ 
+         /* Try to lookup substrings into the hash table, starting from the
+-- 
+2.55.0
+

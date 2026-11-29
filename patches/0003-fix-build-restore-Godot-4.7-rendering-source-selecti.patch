@@ -1,0 +1,127 @@
+From 4b9f03e9c6ebcf3108a2cdc5368b953fb2b43ce3 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Thu, 5 Nov 2026 23:28:23 +0200
+Subject: [PATCH 03/18] fix(build): restore Godot 4.7 rendering source
+ selection
+
+---
+ .pre-commit-config.yaml                       |  7 ++++
+ servers/rendering/SCsub                       | 17 +++++----
+ .../python_build/validate_libgodot_sources.py | 37 ++++++++++---------
+ 3 files changed, 35 insertions(+), 26 deletions(-)
+
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index 1825d34f6f..3d7a12d6e8 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -102,6 +102,13 @@ repos:
+         pass_filenames: false
+         files: ^(gles3|glsl)_builders\.py$
+ 
++      - id: validate-libgodot-sources
++        name: validate-libgodot-sources
++        language: python
++        entry: python tests/python_build/validate_libgodot_sources.py
++        pass_filenames: false
++        files: ^(servers/rendering/SCsub|drivers/apple_embedded/SCsub|platform/ios/SCsub|tests/python_build/validate_libgodot_sources\.py)$
++
+       - id: validate-xml
+         name: validate-xml
+         language: python
+diff --git a/servers/rendering/SCsub b/servers/rendering/SCsub
+index bd1e39d1be..f5de25cc2c 100644
+--- a/servers/rendering/SCsub
++++ b/servers/rendering/SCsub
+@@ -25,15 +25,16 @@ env.add_source_files(env.servers_sources, "shader_preprocessor.cpp")
+ env.add_source_files(env.servers_sources, "shader_types.cpp")
+ env.add_source_files(env.servers_sources, "shader_warnings.cpp")
+ 
+-if env["rendering_device"]:
+-    env.add_source_files(env.servers_sources, "rendering_device.cpp")
+-    env.add_source_files(env.servers_sources, "rendering_device_binds.cpp")
+-    env.add_source_files(env.servers_sources, "rendering_device_commons.cpp")
+-    env.add_source_files(env.servers_sources, "rendering_device_driver.cpp")
+-    env.add_source_files(env.servers_sources, "rendering_device_graph.cpp")
+-    env.add_source_files(env.servers_sources, "rendering_shader_container.cpp")
++# Godot 4.7 always compiles the RD sources, including builds without an RD driver.
++# There is no rendering_device SCons option in this branch.
++env.add_source_files(env.servers_sources, "rendering_device.cpp")
++env.add_source_files(env.servers_sources, "rendering_device_binds.cpp")
++env.add_source_files(env.servers_sources, "rendering_device_commons.cpp")
++env.add_source_files(env.servers_sources, "rendering_device_driver.cpp")
++env.add_source_files(env.servers_sources, "rendering_device_graph.cpp")
++env.add_source_files(env.servers_sources, "rendering_shader_container.cpp")
+ 
+-    SConscript("renderer_rd/SCsub")
++SConscript("renderer_rd/SCsub")
+ 
+ SConscript("dummy/SCsub")
+ SConscript("storage/SCsub")
+diff --git a/tests/python_build/validate_libgodot_sources.py b/tests/python_build/validate_libgodot_sources.py
+index 7b842f2c22..a4f260b290 100644
+--- a/tests/python_build/validate_libgodot_sources.py
++++ b/tests/python_build/validate_libgodot_sources.py
+@@ -9,10 +9,12 @@ ROOT = Path(__file__).resolve().parents[2]
+ 
+ 
+ class SourceEnvironment(dict[str, Any]):
+-    def __init__(self, directory, library_type, rendering_device=True):
++    def __init__(self, directory, library_type, vulkan=True, metal=False, d3d12=False):
+         super().__init__(
+             library_type=library_type,
+-            rendering_device=rendering_device,
++            vulkan=vulkan,
++            metal=metal,
++            d3d12=d3d12,
+             APPLE_PLATFORM="ios",
+             APPLE_SDK_PATH="unused",
+             LIBSUFFIX=".a",
+@@ -59,9 +61,9 @@ class SourceEnvironment(dict[str, Any]):
+         return callback
+ 
+ 
+-def collect(script, library_type, rendering_device=True):
++def collect(script, library_type, **drivers):
+     path = ROOT / script
+-    env = SourceEnvironment(path.parent, library_type, rendering_device)
++    env = SourceEnvironment(path.parent, library_type, **drivers)
+     tree = ast.parse(path.read_text())
+     # Execute only source-selection code with an inert SCons environment.
+     tree.body = [n for n in tree.body if not isinstance(n, (ast.Import, ast.ImportFrom))]
+@@ -94,20 +96,19 @@ def collect(script, library_type, rendering_device=True):
+ 
+ class LibGodotSources(unittest.TestCase):
+     def test_rendering_sources(self):
+-        device_sources = {
+-            "rendering_device.cpp",
+-            "rendering_device_binds.cpp",
+-            "rendering_device_commons.cpp",
+-            "rendering_device_driver.cpp",
+-            "rendering_device_graph.cpp",
+-            "rendering_shader_container.cpp",
+-        }
+-        for rd in (False, True):
+-            env = collect("servers/rendering/SCsub", "static_library", rd)
+-            expected = set((ROOT / "servers/rendering").glob("*.cpp"))
+-            if not rd:
+-                expected = {p for p in expected if p.name not in device_sources}
+-            self.assertEqual(set(env.sources), expected)
++        # 4.7 builds the RD sources regardless of enabled backend drivers.
++        # Do not supply the 4.8-only rendering_device environment key.
++        for vulkan in (False, True):
++            for metal in (False, True):
++                for d3d12 in (False, True):
++                    with self.subTest(vulkan=vulkan, metal=metal, d3d12=d3d12):
++                        env = collect(
++                            "servers/rendering/SCsub", "static_library", vulkan=vulkan, metal=metal, d3d12=d3d12
++                        )
++                        self.assertNotIn("rendering_device", env)
++                        expected = set((ROOT / "servers/rendering").glob("*.cpp"))
++                        self.assertEqual(set(env.sources), expected)
++                        self.assertIn(ROOT / "servers/rendering/renderer_rd/SCsub", env.scripts)
+ 
+     def test_apple_library_and_executable(self):
+         for kind in ("static_library", "shared_library", "executable"):
+-- 
+2.55.0
+

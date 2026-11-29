@@ -1,0 +1,251 @@
+From fe6b0e364d4ea424c09981ac7286ce1d1ab7142d Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 14:09:16 +0200
+Subject: [PATCH 11/18] fix: read optimized translation buckets without array
+ bounds UB
+
+---
+ core/string/optimized_translation.cpp  | 52 ++++++++---------
+ core/string/optimized_translation.h    | 29 ++++------
+ tests/core/string/test_translation.cpp | 80 ++++++++++++++++++++++++++
+ 3 files changed, 115 insertions(+), 46 deletions(-)
+
+diff --git a/core/string/optimized_translation.cpp b/core/string/optimized_translation.cpp
+index 5bf9c3488e..53cfec66ce 100644
+--- a/core/string/optimized_translation.cpp
++++ b/core/string/optimized_translation.cpp
+@@ -243,12 +243,9 @@ StringName OptimizedTranslation::get_message(const StringName &p_src_text, const
+ 	CharString str = p_src_text.operator String().utf8();
+ 	uint32_t h = hash(0, str.get_data());
+ 
+-	const int *htr = hash_table.ptr();
+-	const uint32_t *htptr = (const uint32_t *)&htr[0];
+-	const int *btr = bucket_table.ptr();
+-	const uint32_t *btptr = (const uint32_t *)&btr[0];
+-	const uint8_t *sr = strings.ptr();
+-	const char *sptr = (const char *)&sr[0];
++	const uint32_t *htptr = reinterpret_cast<const uint32_t *>(hash_table.ptr());
++	const uint32_t *btptr = reinterpret_cast<const uint32_t *>(bucket_table.ptr());
++	const char *sptr = reinterpret_cast<const char *>(strings.ptr());
+ 
+ 	uint32_t p = htptr[h % htsize];
+ 
+@@ -256,14 +253,16 @@ StringName OptimizedTranslation::get_message(const StringName &p_src_text, const
+ 		return StringName(); //nothing
+ 	}
+ 
+-	const Bucket &bucket = *(const Bucket *)&btptr[p];
+-
+-	h = hash(bucket.func, str.get_data());
++	const int bucket_size = bucket_table[p];
++	h = hash(btptr[p + 1], str.get_data());
+ 
+ 	int idx = -1;
++	BucketElement elem;
+ 
+-	for (int i = 0; i < bucket.size; i++) {
+-		if (bucket.elem[i].key == h) {
++	for (int i = 0; i < bucket_size; i++) {
++		// Read from the backing array, not past a fixed-size struct member.
++		memcpy(&elem, &btptr[p + 2 + i * 4], sizeof(elem));
++		if (elem.key == h) {
+ 			idx = i;
+ 			break;
+ 		}
+@@ -273,12 +272,12 @@ StringName OptimizedTranslation::get_message(const StringName &p_src_text, const
+ 		return StringName();
+ 	}
+ 
+-	if (bucket.elem[idx].comp_size == bucket.elem[idx].uncomp_size) {
+-		return String::utf8(&sptr[bucket.elem[idx].str_offset], bucket.elem[idx].uncomp_size);
++	if (elem.comp_size == elem.uncomp_size) {
++		return String::utf8(&sptr[elem.str_offset], elem.uncomp_size);
+ 	} else {
+ 		CharString uncomp;
+-		uncomp.resize_uninitialized(bucket.elem[idx].uncomp_size + 1);
+-		smaz_decompress(&sptr[bucket.elem[idx].str_offset], bucket.elem[idx].comp_size, uncomp.ptrw(), bucket.elem[idx].uncomp_size);
++		uncomp.resize_uninitialized(elem.uncomp_size + 1);
++		smaz_decompress(&sptr[elem.str_offset], elem.comp_size, uncomp.ptrw(), elem.uncomp_size);
+ 		return String::utf8(uncomp.get_data());
+ 	}
+ }
+@@ -286,25 +285,24 @@ StringName OptimizedTranslation::get_message(const StringName &p_src_text, const
+ Vector<String> OptimizedTranslation::get_translated_message_list() const {
+ 	Vector<String> msgs;
+ 
+-	const int *htr = hash_table.ptr();
+-	const uint32_t *htptr = (const uint32_t *)&htr[0];
+-	const int *btr = bucket_table.ptr();
+-	const uint32_t *btptr = (const uint32_t *)&btr[0];
+-	const uint8_t *sr = strings.ptr();
+-	const char *sptr = (const char *)&sr[0];
++	const uint32_t *htptr = reinterpret_cast<const uint32_t *>(hash_table.ptr());
++	const uint32_t *btptr = reinterpret_cast<const uint32_t *>(bucket_table.ptr());
++	const char *sptr = reinterpret_cast<const char *>(strings.ptr());
+ 
+ 	for (int i = 0; i < hash_table.size(); i++) {
+ 		uint32_t p = htptr[i];
+ 		if (p != 0xFFFFFFFF) {
+-			const Bucket &bucket = *(const Bucket *)&btptr[p];
+-			for (int j = 0; j < bucket.size; j++) {
+-				if (bucket.elem[j].comp_size == bucket.elem[j].uncomp_size) {
+-					String rstr = String::utf8(&sptr[bucket.elem[j].str_offset], bucket.elem[j].uncomp_size);
++			const int bucket_size = bucket_table[p];
++			for (int j = 0; j < bucket_size; j++) {
++				BucketElement elem;
++				memcpy(&elem, &btptr[p + 2 + j * 4], sizeof(elem));
++				if (elem.comp_size == elem.uncomp_size) {
++					String rstr = String::utf8(&sptr[elem.str_offset], elem.uncomp_size);
+ 					msgs.push_back(rstr);
+ 				} else {
+ 					CharString uncomp;
+-					uncomp.resize_uninitialized(bucket.elem[j].uncomp_size + 1);
+-					smaz_decompress(&sptr[bucket.elem[j].str_offset], bucket.elem[j].comp_size, uncomp.ptrw(), bucket.elem[j].uncomp_size);
++					uncomp.resize_uninitialized(elem.uncomp_size + 1);
++					smaz_decompress(&sptr[elem.str_offset], elem.comp_size, uncomp.ptrw(), elem.uncomp_size);
+ 					String rstr = String::utf8(uncomp.get_data());
+ 					msgs.push_back(rstr);
+ 				}
+diff --git a/core/string/optimized_translation.h b/core/string/optimized_translation.h
+index 546823b1c8..010e6a1992 100644
+--- a/core/string/optimized_translation.h
++++ b/core/string/optimized_translation.h
+@@ -43,33 +43,24 @@ class OptimizedTranslation : public Translation {
+ 	// `hash_table[hash(0, text)]` produces a `bucket_table` index or 0xFFFFFFFF if not found.
+ 	Vector<int> hash_table;
+ 
+-	// Continuous `Bucket`s in a flat layout.
++	// Each bucket stores a size and hash function followed by four-word elements.
+ 	Vector<int> bucket_table;
+ 
+ 	// Data for translated strings, UTF-8 encoded, either compressed or uncompressed.
+ 	Vector<uint8_t> strings;
+ 
+-	struct Bucket {
+-		// Number of `Elem` objects at `elem`.
+-		int size;
++	struct BucketElement {
++		// Unique key generated by hash(func, text) for the text in this bucket.
++		uint32_t key;
+ 
+-		// Use `hash(func, text)` to generate the unique `Elem::key` in this bucket.
+-		uint32_t func;
++		// Used to index into `strings`.
++		uint32_t str_offset;
+ 
+-		struct Elem {
+-			// Unique key for the text.
+-			uint32_t key;
+-
+-			// Used to index into `strings`.
+-			uint32_t str_offset;
+-
+-			// The string is not compressed if `comp_size` equals `uncomp_size`.
+-			uint32_t comp_size;
+-			uint32_t uncomp_size;
+-		};
+-
+-		Elem elem[1];
++		// The string is not compressed if `comp_size` equals `uncomp_size`.
++		uint32_t comp_size;
++		uint32_t uncomp_size;
+ 	};
++	static_assert(sizeof(BucketElement) == 4 * sizeof(uint32_t));
+ 
+ 	_FORCE_INLINE_ uint32_t hash(uint32_t d, const char *p_str) const {
+ 		if (d == 0) {
+diff --git a/tests/core/string/test_translation.cpp b/tests/core/string/test_translation.cpp
+index 2547438305..57df290666 100644
+--- a/tests/core/string/test_translation.cpp
++++ b/tests/core/string/test_translation.cpp
+@@ -194,7 +194,87 @@ TEST_CASE("[Translation] Plural rules parsing") {
+ 	}
+ }
+ 
++TEST_CASE("[OptimizedTranslation] Read multiple elements from a serialized bucket") {
++	Ref<OptimizedTranslation> translation = memnew(OptimizedTranslation);
++	// Existing wire format: one hash slot, then a two-word header and two
++	// four-word elements. Both lookups must traverse the same bucket.
++	PackedInt32Array hash_table = { 0 };
++	PackedInt32Array bucket_table = {
++		2,
++		1,
++		-1519114947,
++		0,
++		5,
++		5, // hash(1, "first"), "alpha".
++		1698387609,
++		5,
++		4,
++		4, // hash(1, "second"), "beta".
++	};
++	PackedByteArray strings = { 'a', 'l', 'p', 'h', 'a', 'b', 'e', 't', 'a' };
++	translation->set("hash_table", hash_table);
++	translation->set("bucket_table", bucket_table);
++	translation->set("strings", strings);
++	CHECK(translation->get_message("first") == "alpha");
++	CHECK(translation->get_message("second") == "beta");
++	CHECK(translation->get_message("missing") == StringName());
++	CHECK(translation->get_plural_message("second", "seconds", 2) == "beta");
++	const Vector<String> messages = translation->get_translated_message_list();
++	REQUIRE_EQ(messages.size(), 2);
++	if (messages.size() == 2) {
++		CHECK_EQ(messages[0], "alpha");
++		CHECK_EQ(messages[1], "beta");
++	}
++	CHECK(PackedInt32Array(translation->get("bucket_table")) == bucket_table);
++
++	Ref<OptimizedTranslation> empty = memnew(OptimizedTranslation);
++	CHECK(empty->get_message("missing") == StringName());
++	CHECK(empty->get_translated_message_list().is_empty());
++}
++
+ #ifdef TOOLS_ENABLED
++TEST_CASE("[OptimizedTranslation] Generated colliding buckets survive property roundtrip") {
++	Ref<Translation> source = memnew(Translation);
++	Vector<String> keys;
++	Vector<String> expected;
++	for (int i = 0; i < 64; i++) {
++		keys.push_back("key_" + itos(i));
++		expected.push_back(i % 2 == 0 ? "A long repeated translation. A long repeated translation. " + itos(i) : String::chr(0xe000 + i));
++		source->add_message(keys[i], expected[i]);
++	}
++	Ref<OptimizedTranslation> generated = memnew(OptimizedTranslation);
++	REQUIRE(generated->generate(source));
++	const PackedInt32Array table = generated->get("bucket_table");
++	bool multiple_elements = false;
++	bool compressed = false;
++	bool uncompressed = false;
++	for (int offset = 0; offset < table.size();) {
++		const int count = table[offset];
++		multiple_elements |= count > 1;
++		for (int i = 0; i < count; i++) {
++			const int element = offset + 2 + i * 4;
++			compressed |= table[element + 2] < table[element + 3];
++			uncompressed |= table[element + 2] == table[element + 3];
++		}
++		offset += 2 + count * 4;
++	}
++	CHECK(multiple_elements);
++	CHECK(compressed);
++	CHECK(uncompressed);
++
++	Ref<OptimizedTranslation> loaded = memnew(OptimizedTranslation);
++	for (const char *property : { "hash_table", "bucket_table", "strings" }) {
++		loaded->set(property, generated->get(property));
++		CHECK(loaded->get(property) == generated->get(property));
++	}
++	const Vector<String> messages = loaded->get_translated_message_list();
++	CHECK_EQ(messages.size(), expected.size());
++	for (int i = 0; i < keys.size(); i++) {
++		CHECK(loaded->get_message(keys[i]) == expected[i]);
++		CHECK(messages.has(expected[i]));
++	}
++}
++
+ TEST_CASE("[OptimizedTranslation] Generate from Translation and read messages") {
+ 	Ref<Translation> translation = memnew(Translation);
+ 	translation->set_locale("fr");
+-- 
+2.55.0
+

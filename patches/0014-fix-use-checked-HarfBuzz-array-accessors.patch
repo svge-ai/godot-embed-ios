@@ -1,0 +1,314 @@
+From a270a41433fa60c13930765b23ee92415f5a6c3e Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 17:27:25 +0200
+Subject: [PATCH 14/18] fix: use checked HarfBuzz array accessors
+
+---
+ thirdparty/README.md                          |  2 +-
+ .../0001-coverage-range-array-view.patch      | 91 ++++++++++++++++---
+ .../src/OT/Layout/GSUB/LigatureSet.hh         |  4 +-
+ thirdparty/harfbuzz/src/hb-open-type.hh       | 30 +++---
+ .../harfbuzz/src/hb-ot-layout-gsubgpos.hh     |  7 +-
+ 5 files changed, 99 insertions(+), 35 deletions(-)
+
+diff --git a/thirdparty/README.md b/thirdparty/README.md
+index e962e22f1b..a265ac36ca 100644
+--- a/thirdparty/README.md
++++ b/thirdparty/README.md
+@@ -483,7 +483,7 @@ Files extracted from upstream source:
+ 
+ Godot patches:
+ 
+-- `patches/0001-coverage-range-array-view.patch`: Access CoverageFormat2 ranges through the existing length-checked array view instead of indexing the fixed-size trailing member.
++- `patches/0001-coverage-range-array-view.patch`: Use pointer and length-checked array views for variable-length OpenType data, retaining the layout and sanitizer checks.
+ 
+ 
+ ## icu4c
+diff --git a/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch b/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
+index c22938855f..fb4bed0352 100644
+--- a/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
++++ b/thirdparty/harfbuzz/patches/0001-coverage-range-array-view.patch
+@@ -1,29 +1,90 @@
++# Apply with git apply --unidiff-zero against the pinned HarfBuzz source.
+ diff --git a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+ index 19895cabb8..5bdd05518a 100644
+ --- a/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+ +++ b/thirdparty/harfbuzz/src/OT/Layout/Common/CoverageFormat2.hh
+-@@ -104,10 +104,10 @@ struct CoverageFormat2_4
+- 	  unsorted = true;
+- 
+-         range++;
++@@ -107,2 +107,2 @@ struct CoverageFormat2_4
+ -        rangeRecord.arrayZ[range].first = g;
+ -        rangeRecord.arrayZ[range].value = count;
+ +        rangeRecord.as_array ()[range].first = g;
+ +        rangeRecord.as_array ()[range].value = count;
+-       }
++@@ -110 +110 @@ struct CoverageFormat2_4
+ -      rangeRecord.arrayZ[range].last = g;
+ +      rangeRecord.as_array ()[range].last = g;
+-       last = g;
+-       count++;
+-     }
+-@@ -194,8 +194,8 @@ struct CoverageFormat2_4
+-         if (__more__ ())
+-         {
+-           unsigned int old = coverage;
++@@ -197,2 +197,2 @@ struct CoverageFormat2_4
+ -          j = c->rangeRecord.arrayZ[i].first;
+ -          coverage = c->rangeRecord.arrayZ[i].value;
+ +          j = c->rangeRecord.as_array ()[i].first;
+ +          coverage = c->rangeRecord.as_array ()[i].value;
+-           if (unlikely (coverage != old + 1))
+-           {
+-             /* Broken table. Skip. Important to avoid DoS.
++diff --git a/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh b/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
++index e398794756..2905e1bbac 100644
++--- a/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
+++++ b/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
++@@ -97 +97 @@ struct LigatureSet
++-	const auto &lig = this+ligature.arrayZ[i];
+++	const auto &lig = this+ligature.as_array ()[i];
++@@ -135 +135 @@ struct LigatureSet
++-      const auto &lig = this+ligature.arrayZ[i];
+++      const auto &lig = this+ligature.as_array ()[i];
++diff --git a/thirdparty/harfbuzz/src/hb-open-type.hh b/thirdparty/harfbuzz/src/hb-open-type.hh
++index 792101664f..d010d458db 100644
++--- a/thirdparty/harfbuzz/src/hb-open-type.hh
+++++ b/thirdparty/harfbuzz/src/hb-open-type.hh
++@@ -559 +559,2 @@ struct UnsizedArrayOf
++-    return arrayZ[i];
+++    const Type *items = arrayZ;
+++    return items[i];
++@@ -563 +564,2 @@ struct UnsizedArrayOf
++-    return arrayZ[i];
+++    Type *items = arrayZ;
+++    return items[i];
++@@ -607 +609 @@ struct UnsizedArrayOf
++-      arrayZ[i] = *items;
+++      as_array (count)[i] = *items;
++@@ -628 +630 @@ struct UnsizedArrayOf
++-      if (unlikely (!c->dispatch (arrayZ[i], std::forward<Ts> (ds)...)))
+++      if (unlikely (!c->dispatch (as_array (count)[i], std::forward<Ts> (ds)...)))
++@@ -718 +720 @@ struct ArrayOf
++-    return arrayZ[i];
+++    return as_array ()[i];
++@@ -725 +727 @@ struct ArrayOf
++-    return arrayZ[i];
+++    return as_array ()[i];
++@@ -748 +750 @@ struct ArrayOf
++-  const Type *end () const { return arrayZ + len; }
+++  const Type *end () const { return as_array ().end (); }
++@@ -783 +785 @@ struct ArrayOf
++-      arrayZ[i] = *items;
+++      as_array ()[i] = *items;
++@@ -796 +798 @@ struct ArrayOf
++-    return_trace (&arrayZ[len - 1]);
+++    return_trace (&as_array ()[len - 1]);
++@@ -819 +821 @@ struct ArrayOf
++-      if (unlikely (!c->dispatch (arrayZ[i], std::forward<Ts> (ds)...)))
+++      if (unlikely (!c->dispatch (as_array ()[i], std::forward<Ts> (ds)...)))
++@@ -858 +860 @@ struct List16OfOffsetTo : ArrayOf<OffsetTo<Type, OffsetType>, HBUINT16>
++-    return this+this->arrayZ[i];
+++    return this+this->as_array ()[i];
++@@ -865 +867 @@ struct List16OfOffsetTo : ArrayOf<OffsetTo<Type, OffsetType>, HBUINT16>
++-    return this+this->arrayZ[i];
+++    return this+this->as_array ()[i];
++@@ -875 +877 @@ struct List16OfOffsetTo : ArrayOf<OffsetTo<Type, OffsetType>, HBUINT16>
++-      out->arrayZ[i].serialize_subset (c, this->arrayZ[i], this, out);
+++      out->as_array ()[i].serialize_subset (c, this->as_array ()[i], this, out);
++@@ -1057 +1059 @@ struct SortedArrayOf : ArrayOf<Type, LenType>
++-  const Type *end () const { return this->arrayZ + this->len; }
+++  const Type *end () const { return as_array ().end (); }
++diff --git a/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh b/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
++index df029ae79c..87e9f4c3de 100644
++--- a/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
+++++ b/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
++@@ -4552,0 +4553 @@ struct hb_ot_layout_lookup_accelerator_t
+++    auto subtable_array = hb_array (thiz->subtables, count);
++@@ -4555 +4556 @@ struct hb_ot_layout_lookup_accelerator_t
++-       thiz->subtables[i].apply_cached_func = thiz->subtables[i].apply_func;
+++       subtable_array[i].apply_cached_func = subtable_array[i].apply_func;
++@@ -4564,2 +4565,2 @@ struct hb_ot_layout_lookup_accelerator_t
++-    for (unsigned i = 0; i < count; i++)
++-      hb_free (subtables[i].external_cache);
+++    for (auto &subtable : hb_array (subtables, count))
+++      hb_free (subtable.external_cache);
+diff --git a/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh b/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
+index e398794756..2905e1bbac 100644
+--- a/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
++++ b/thirdparty/harfbuzz/src/OT/Layout/GSUB/LigatureSet.hh
+@@ -94,7 +94,7 @@ struct LigatureSet
+     slow:
+       for (unsigned int i = 0; i < num_ligs; i++)
+       {
+-	const auto &lig = this+ligature.arrayZ[i];
++	const auto &lig = this+ligature.as_array ()[i];
+ 	if (lig.apply (c)) return_trace (true);
+       }
+       return_trace (false);
+@@ -132,7 +132,7 @@ struct LigatureSet
+     bool unsafe_to_concat = false;
+     for (unsigned int i = 0; i < num_ligs; i++)
+     {
+-      const auto &lig = this+ligature.arrayZ[i];
++      const auto &lig = this+ligature.as_array ()[i];
+       if (unlikely (lig.component.lenP1 <= 1) ||
+ 	  lig.component.arrayZ[0] == second)
+       {
+diff --git a/thirdparty/harfbuzz/src/hb-open-type.hh b/thirdparty/harfbuzz/src/hb-open-type.hh
+index 792101664f..d010d458db 100644
+--- a/thirdparty/harfbuzz/src/hb-open-type.hh
++++ b/thirdparty/harfbuzz/src/hb-open-type.hh
+@@ -556,11 +556,13 @@ struct UnsizedArrayOf
+ 
+   const Type& operator [] (unsigned int i) const
+   {
+-    return arrayZ[i];
++    const Type *items = arrayZ;
++    return items[i];
+   }
+   Type& operator [] (unsigned int i)
+   {
+-    return arrayZ[i];
++    Type *items = arrayZ;
++    return items[i];
+   }
+ 
+   static size_t get_size (unsigned int len)
+@@ -604,7 +606,7 @@ struct UnsizedArrayOf
+     /* TODO Umm. Just exhaust the iterator instead?  Being extra
+      * cautious right now.. */
+     for (unsigned i = 0; i < count; i++, ++items)
+-      arrayZ[i] = *items;
++      as_array (count)[i] = *items;
+     return_trace (true);
+   }
+ 
+@@ -625,7 +627,7 @@ struct UnsizedArrayOf
+     if (!sizeof... (Ts) && hb_is_trivially_copyable(Type)) return_trace (true);
+     hb_barrier ();
+     for (unsigned int i = 0; i < count; i++)
+-      if (unlikely (!c->dispatch (arrayZ[i], std::forward<Ts> (ds)...)))
++      if (unlikely (!c->dispatch (as_array (count)[i], std::forward<Ts> (ds)...)))
+ 	return_trace (false);
+     return_trace (true);
+   }
+@@ -715,14 +717,14 @@ struct ArrayOf
+     unsigned int i = (unsigned int) i_;
+     if (unlikely (i >= len)) return Null (Type);
+     hb_barrier ();
+-    return arrayZ[i];
++    return as_array ()[i];
+   }
+   Type& operator [] (int i_)
+   {
+     unsigned int i = (unsigned int) i_;
+     if (unlikely (i >= len)) return Crap (Type);
+     hb_barrier ();
+-    return arrayZ[i];
++    return as_array ()[i];
+   }
+ 
+   size_t get_size () const
+@@ -745,7 +747,7 @@ struct ArrayOf
+ 
+   /* Faster range-based for loop. */
+   const Type *begin () const { return arrayZ; }
+-  const Type *end () const { return arrayZ + len; }
++  const Type *end () const { return as_array ().end (); }
+ 
+   template <typename T>
+   Type &lsearch (const T &x, Type &not_found = Crap (Type))
+@@ -780,7 +782,7 @@ struct ArrayOf
+     /* TODO Umm. Just exhaust the iterator instead?  Being extra
+      * cautious right now.. */
+     for (unsigned i = 0; i < count; i++, ++items)
+-      arrayZ[i] = *items;
++      as_array ()[i] = *items;
+     return_trace (true);
+   }
+ 
+@@ -793,7 +795,7 @@ struct ArrayOf
+       len--;
+       return_trace (nullptr);
+     }
+-    return_trace (&arrayZ[len - 1]);
++    return_trace (&as_array ()[len - 1]);
+   }
+ 
+   ArrayOf* copy (hb_serialize_context_t *c) const
+@@ -816,7 +818,7 @@ struct ArrayOf
+     hb_barrier ();
+     unsigned int count = len;
+     for (unsigned int i = 0; i < count; i++)
+-      if (unlikely (!c->dispatch (arrayZ[i], std::forward<Ts> (ds)...)))
++      if (unlikely (!c->dispatch (as_array ()[i], std::forward<Ts> (ds)...)))
+ 	return_trace (false);
+     return_trace (true);
+   }
+@@ -855,14 +857,14 @@ struct List16OfOffsetTo : ArrayOf<OffsetTo<Type, OffsetType>, HBUINT16>
+     unsigned int i = (unsigned int) i_;
+     if (unlikely (i >= this->len)) return Null (Type);
+     hb_barrier ();
+-    return this+this->arrayZ[i];
++    return this+this->as_array ()[i];
+   }
+   const Type& operator [] (int i_)
+   {
+     unsigned int i = (unsigned int) i_;
+     if (unlikely (i >= this->len)) return Crap (Type);
+     hb_barrier ();
+-    return this+this->arrayZ[i];
++    return this+this->as_array ()[i];
+   }
+ 
+   bool subset (hb_subset_context_t *c) const
+@@ -872,7 +874,7 @@ struct List16OfOffsetTo : ArrayOf<OffsetTo<Type, OffsetType>, HBUINT16>
+     if (unlikely (!out)) return_trace (false);
+     unsigned int count = this->len;
+     for (unsigned int i = 0; i < count; i++)
+-      out->arrayZ[i].serialize_subset (c, this->arrayZ[i], this, out);
++      out->as_array ()[i].serialize_subset (c, this->as_array ()[i], this, out);
+     return_trace (true);
+   }
+ 
+@@ -1054,7 +1056,7 @@ struct SortedArrayOf : ArrayOf<Type, LenType>
+ 
+   /* Faster range-based for loop. */
+   const Type *begin () const { return this->arrayZ; }
+-  const Type *end () const { return this->arrayZ + this->len; }
++  const Type *end () const { return as_array ().end (); }
+ 
+   bool serialize (hb_serialize_context_t *c, unsigned int items_len)
+   {
+diff --git a/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh b/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
+index df029ae79c..87e9f4c3de 100644
+--- a/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
++++ b/thirdparty/harfbuzz/src/hb-ot-layout-gsubgpos.hh
+@@ -4550,9 +4550,10 @@ struct hb_ot_layout_lookup_accelerator_t
+ #ifndef HB_NO_OT_LAYOUT_LOOKUP_CACHE
+     thiz->subtable_cache_user_idx = c_accelerate_subtables.subtable_cache_user_idx;
+ 
++    auto subtable_array = hb_array (thiz->subtables, count);
+     for (unsigned i = 0; i < count; i++)
+       if (i != thiz->subtable_cache_user_idx)
+-       thiz->subtables[i].apply_cached_func = thiz->subtables[i].apply_func;
++       subtable_array[i].apply_cached_func = subtable_array[i].apply_func;
+ #endif
+ 
+     return thiz;
+@@ -4561,8 +4562,8 @@ struct hb_ot_layout_lookup_accelerator_t
+   void fini ()
+   {
+ #ifndef HB_NO_OT_LAYOUT_LOOKUP_CACHE
+-    for (unsigned i = 0; i < count; i++)
+-      hb_free (subtables[i].external_cache);
++    for (auto &subtable : hb_array (subtables, count))
++      hb_free (subtable.external_cache);
+ #endif
+   }
+ 
+-- 
+2.55.0
+

@@ -1,0 +1,354 @@
+From fc8dd8e1aef1f2350269a9abe9afc6544728bdc2 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 06:56:34 +0200
+Subject: [PATCH 05/18] fix(ci): repair backend registry teardown and platform
+ builds
+
+---
+ core/extension/extension_api_dump.cpp       |  4 +-
+ core/string/ustring.cpp                     |  3 ++
+ drivers/apple_embedded/os_apple_embedded.mm |  2 +-
+ drivers/gles3/storage/utilities.h           |  4 +-
+ main/main.cpp                               |  3 ++
+ modules/csg/csg_shape.cpp                   | 16 +++----
+ servers/display/accessibility_server.cpp    |  5 +-
+ tests/core/string/test_string.cpp           | 11 +++++
+ tests/servers/test_accessibility_server.cpp | 51 +++++++++++++++++++++
+ tests/test_main.cpp                         | 20 ++++++++
+ 10 files changed, 106 insertions(+), 13 deletions(-)
+ create mode 100644 tests/servers/test_accessibility_server.cpp
+
+diff --git a/core/extension/extension_api_dump.cpp b/core/extension/extension_api_dump.cpp
+index a0825bf62a..d435810f18 100644
+--- a/core/extension/extension_api_dump.cpp
++++ b/core/extension/extension_api_dump.cpp
+@@ -1458,8 +1458,8 @@ Dictionary GDExtensionAPIDump::generate_extension_api(bool p_include_docs) {
+ 
+ 		const HashMap<StringName, ProjectSettings::AutoloadInfo> &autoloads = ProjectSettings::get_singleton()->get_autoload_list();
+ 
+-		for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &E : autoloads) {
+-			const ProjectSettings::AutoloadInfo &info = E.value;
++		for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &autoload : autoloads) {
++			const ProjectSettings::AutoloadInfo &info = autoload.value;
+ 			if (!info.path.ends_with(".gd")) {
+ 				continue;
+ 			}
+diff --git a/core/string/ustring.cpp b/core/string/ustring.cpp
+index a303375cdb..dd5cda0650 100644
+--- a/core/string/ustring.cpp
++++ b/core/string/ustring.cpp
+@@ -221,6 +221,9 @@ Error String::append_utf32(const Span<char32_t> &p_cstr) {
+ }
+ 
+ void String::append_utf32_unchecked(const Span<char32_t> &p_span) {
++	if (p_span.is_empty()) {
++		return;
++	}
+ 	const int prev_length = length();
+ 	resize_uninitialized(prev_length + p_span.size() + 1); // + 1 for \0
+ 	char32_t *dst = ptrw() + prev_length;
+diff --git a/drivers/apple_embedded/os_apple_embedded.mm b/drivers/apple_embedded/os_apple_embedded.mm
+index 09fb5147b8..e752923992 100644
+--- a/drivers/apple_embedded/os_apple_embedded.mm
++++ b/drivers/apple_embedded/os_apple_embedded.mm
+@@ -50,7 +50,7 @@
+ #include "drivers/sdl/joypad_sdl.h"
+ #endif
+ #include "main/main.h"
+-#include "servers/audio/audio_driver.h"
++#include "servers/audio/audio_server.h"
+ #include "servers/camera/camera_server.h"
+ #include "servers/display/accessibility_server.h"
+ #include "servers/display/display_server_embedded.h"
+diff --git a/drivers/gles3/storage/utilities.h b/drivers/gles3/storage/utilities.h
+index a698979547..a4a635f8d2 100644
+--- a/drivers/gles3/storage/utilities.h
++++ b/drivers/gles3/storage/utilities.h
+@@ -46,7 +46,6 @@ public:
+ 			FramebufferBinding(p_target, p_framebuffer, true) {}
+ 
+ 	FramebufferBinding(GLenum p_target, GLuint p_framebuffer, bool p_bind) {
+-		target = p_target;
+ 		GLenum binding_target;
+ 		switch (p_target) {
+ 			case GL_FRAMEBUFFER:
+@@ -58,7 +57,10 @@ public:
+ 			case GL_DRAW_FRAMEBUFFER:
+ 				binding_target = GL_DRAW_FRAMEBUFFER_BINDING;
+ 				break;
++			default:
++				ERR_FAIL_MSG("Invalid framebuffer binding target.");
+ 		}
++		target = p_target;
+ 		glGetIntegerv(binding_target, &framebuffer);
+ 		if (p_bind) {
+ 			glBindFramebuffer(p_target, p_framebuffer);
+diff --git a/main/main.cpp b/main/main.cpp
+index 7789d5babd..a7251d12d4 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -1032,6 +1032,7 @@ void Main::test_cleanup() {
+ 	MovieWriter::reset();
+ 	AudioDriverManager::reset();
+ 	DisplayServer::reset();
++	AccessibilityServer::reset();
+ 	SceneTree::reset_idle_callbacks();
+ }
+ #endif // TESTS_ENABLED
+@@ -3059,6 +3060,7 @@ error:
+ 	}
+ 	AudioDriverManager::reset();
+ 	DisplayServer::reset();
++	AccessibilityServer::reset();
+ 
+ 	if (engine) {
+ 		memdelete(engine);
+@@ -5525,6 +5527,7 @@ void Main::cleanup(bool p_force) {
+ 	MovieWriter::reset();
+ 	AudioDriverManager::reset();
+ 	DisplayServer::reset();
++	AccessibilityServer::reset();
+ 	SceneTree::reset_idle_callbacks();
+ 	display_driver = String();
+ 	tablet_driver = String();
+diff --git a/modules/csg/csg_shape.cpp b/modules/csg/csg_shape.cpp
+index 69bb47582e..99484db049 100644
+--- a/modules/csg/csg_shape.cpp
++++ b/modules/csg/csg_shape.cpp
+@@ -284,14 +284,14 @@ enum ManifoldProperty {
+ 
+ static void _unpack_manifold(
+ 		const manifold::Manifold &p_manifold,
+-		const HashMap<int32_t, Ref<Material>> &p_mesh_materials,
++		const HashMap<uint32_t, Ref<Material>> &p_mesh_materials,
+ 		CSGBrush *r_mesh_merge) {
+ 	manifold::MeshGL64 mesh = p_manifold.GetMeshGL64();
+ 
+ 	constexpr int32_t order[3] = { 0, 2, 1 };
+ 
+ 	for (size_t run_i = 0; run_i < mesh.runIndex.size() - 1; run_i++) {
+-		uint32_t original_id = -1;
++		uint32_t original_id = UINT32_MAX;
+ 		if (run_i < mesh.runOriginalID.size()) {
+ 			original_id = mesh.runOriginalID[run_i];
+ 		}
+@@ -403,11 +403,11 @@ static String _export_meshgl_as_json(const manifold::MeshGL64 &p_mesh) {
+ static void _pack_manifold(
+ 		const CSGBrush *const p_mesh_merge,
+ 		manifold::Manifold &r_manifold,
+-		HashMap<int32_t, Ref<Material>> &p_mesh_materials,
++		HashMap<uint32_t, Ref<Material>> &p_mesh_materials,
+ 		CSGShape3D *p_csg_shape) {
+ 	ERR_FAIL_NULL_MSG(p_mesh_merge, "p_mesh_merge is null");
+ 	ERR_FAIL_NULL_MSG(p_csg_shape, "p_shape is null");
+-	HashMap<uint32_t, Vector<CSGBrush::Face>> faces_by_material;
++	HashMap<int32_t, Vector<CSGBrush::Face>> faces_by_material;
+ 	for (int face_i = 0; face_i < p_mesh_merge->faces.size(); face_i++) {
+ 		const CSGBrush::Face &face = p_mesh_merge->faces[face_i];
+ 		faces_by_material[face.material].push_back(face);
+@@ -420,8 +420,8 @@ static void _pack_manifold(
+ 	mesh.vertProperties.reserve(p_mesh_merge->faces.size() * 3 * MANIFOLD_PROPERTY_MAX);
+ 
+ 	// Make a run of triangles for each material.
+-	for (const KeyValue<uint32_t, Vector<CSGBrush::Face>> &E : faces_by_material) {
+-		const uint32_t material_id = E.key;
++	for (const KeyValue<int32_t, Vector<CSGBrush::Face>> &E : faces_by_material) {
++		const int32_t material_id = E.key;
+ 		const Vector<CSGBrush::Face> &faces = E.value;
+ 		mesh.runIndex.push_back(mesh.triVerts.size());
+ 
+@@ -429,7 +429,7 @@ static void _pack_manifold(
+ 		uint32_t reserved_id = r_manifold.ReserveIDs(1);
+ 		mesh.runOriginalID.push_back(reserved_id);
+ 		Ref<Material> material;
+-		if (material_id < p_mesh_merge->materials.size()) {
++		if (material_id >= 0 && material_id < p_mesh_merge->materials.size()) {
+ 			material = p_mesh_merge->materials[material_id];
+ 		}
+ 
+@@ -495,7 +495,7 @@ CSGBrush *CSGShape3D::_get_brush() {
+ 	}
+ 	brush = nullptr;
+ 	CSGBrush *n = _build_brush();
+-	HashMap<int32_t, Ref<Material>> mesh_materials;
++	HashMap<uint32_t, Ref<Material>> mesh_materials;
+ 	manifold::Manifold root_manifold;
+ 	_pack_manifold(n, root_manifold, mesh_materials, this);
+ 	manifold::OpType current_op = ManifoldOperation::convert_csg_op(get_operation());
+diff --git a/servers/display/accessibility_server.cpp b/servers/display/accessibility_server.cpp
+index 28d51febba..e1fea49e20 100644
+--- a/servers/display/accessibility_server.cpp
++++ b/servers/display/accessibility_server.cpp
+@@ -231,6 +231,10 @@ AccessibilityServer *AccessibilityServer::create(int p_index, Error &r_error) {
+ }
+ 
+ void AccessibilityServer::reset() {
++	for (AccessibilityServerCreate &server : server_create_functions) {
++		server = {};
++	}
++	server_create_functions[0] = { "dummy", &AccessibilityServerDummy::create_func };
+ 	server_create_count = 1;
+ }
+ 
+@@ -257,6 +261,5 @@ AccessibilityServer::AccessibilityServer() {
+ }
+ 
+ AccessibilityServer::~AccessibilityServer() {
+-	reset();
+ 	singleton = nullptr;
+ }
+diff --git a/tests/core/string/test_string.cpp b/tests/core/string/test_string.cpp
+index 331a066f86..b0b67643d7 100644
+--- a/tests/core/string/test_string.cpp
++++ b/tests/core/string/test_string.cpp
+@@ -48,6 +48,17 @@ TEST_CASE("[String] Assign Latin-1 char string") {
+ 	CHECK(u32scmp(s.get_data(), U"Hello") == 0);
+ }
+ 
++TEST_CASE("[String] Appending empty UTF-32 spans preserves contents") {
++	String empty;
++	empty.append_utf32_unchecked(Span<char32_t>());
++	CHECK(empty.is_empty());
++	String text = "Godot";
++	text.append_utf32_unchecked(Span<char32_t>());
++	CHECK(text == "Godot");
++	text += String();
++	CHECK(text == "Godot");
++}
++
+ TEST_CASE("[String] Assign from Latin-1 char string (operator=)") {
+ 	String s = "Dolly";
+ 	const String &t = s;
+diff --git a/tests/servers/test_accessibility_server.cpp b/tests/servers/test_accessibility_server.cpp
+new file mode 100644
+index 0000000000..eeddac4f23
+--- /dev/null
++++ b/tests/servers/test_accessibility_server.cpp
+@@ -0,0 +1,51 @@
++/**************************************************************************/
++/*  test_accessibility_server.cpp                                         */
++/**************************************************************************/
++/*                         This file is part of:                          */
++/*                             GODOT ENGINE                               */
++/*                        https://godotengine.org                         */
++/**************************************************************************/
++/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
++/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
++/*                                                                        */
++/* Permission is hereby granted, free of charge, to any person obtaining  */
++/* a copy of this software and associated documentation files (the        */
++/* "Software"), to deal in the Software without restriction, including    */
++/* without limitation the rights to use, copy, modify, merge, publish,    */
++/* distribute, sublicense, and/or sell copies of the Software, and to     */
++/* permit persons to whom the Software is furnished to do so, subject to  */
++/* the following conditions:                                              */
++/*                                                                        */
++/* The above copyright notice and this permission notice shall be         */
++/* included in all copies or substantial portions of the Software.        */
++/*                                                                        */
++/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
++/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
++/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
++/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
++/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
++/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
++/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
++/**************************************************************************/
++
++// Tests for accessibility backend registry lifetime.
++#include "servers/display/accessibility_server.h"
++#include "tests/test_macros.h"
++
++TEST_FORCE_LINK(test_accessibility_server)
++
++TEST_CASE("[AccessibilityServer] Instance destruction preserves backend registration") {
++	const int backend_count = AccessibilityServer::get_create_function_count();
++	REQUIRE(backend_count >= 2); // test_main registers an extra backend, as AccessKit does.
++	for (int cycle = 0; cycle < 2; ++cycle) {
++		REQUIRE(String(AccessibilityServer::get_create_function_name(backend_count - 1)) == "dummy");
++		Error error = ERR_UNAVAILABLE;
++		AccessibilityServer *server = AccessibilityServer::create(backend_count - 1, error);
++		REQUIRE(error == OK);
++		REQUIRE(server != nullptr);
++		CHECK(AccessibilityServer::get_singleton() == server);
++		memdelete(server);
++		CHECK(AccessibilityServer::get_singleton() == nullptr);
++		REQUIRE(AccessibilityServer::get_create_function_count() == backend_count);
++	}
++}
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index 042ef664a2..31d084af19 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -43,6 +43,7 @@
+ #include "scene/theme/theme_db.h"
+ #include "servers/audio/audio_server.h"
+ #include "servers/display/accessibility_server.h"
++#include "servers/display/accessibility_server_dummy.h"
+ #include "servers/rendering/rendering_server.h"
+ #include "tests/display_server_mock.h"
+ #include "tests/force_link.gen.h"
+@@ -57,9 +58,11 @@
+ 
+ #ifndef NAVIGATION_2D_DISABLED
+ #include "servers/navigation_2d/navigation_server_2d.h"
++#include "servers/navigation_2d/navigation_server_2d_dummy.h"
+ #endif // NAVIGATION_2D_DISABLED
+ #ifndef NAVIGATION_3D_DISABLED
+ #include "servers/navigation_3d/navigation_server_3d.h"
++#include "servers/navigation_3d/navigation_server_3d_dummy.h"
+ #endif // NAVIGATION_3D_DISABLED
+ 
+ #ifndef PHYSICS_2D_DISABLED
+@@ -86,6 +89,11 @@ int test_main(int argc, char *argv[]) {
+ 	}
+ 	OS::get_singleton()->set_cmdline("", args, List<String>());
+ 	DisplayServerMock::register_mock_driver();
++	// Exercise the same registry layout as builds with a native accessibility backend.
++	AccessibilityServer::register_create_function("mock", [](Error &r_error) -> AccessibilityServer * {
++		r_error = OK;
++		return memnew(AccessibilityServerDummy);
++	});
+ 
+ 	WorkerThreadPool::get_singleton()->init();
+ 
+@@ -220,10 +228,16 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 			ERR_PRINT_OFF;
+ #ifndef NAVIGATION_3D_DISABLED
+ 			navigation_server_3d = NavigationServer3DManager::get_singleton()->new_default_server();
++			if (!navigation_server_3d) {
++				navigation_server_3d = memnew(NavigationServer3DDummy);
++			}
+ 			navigation_server_3d->init();
+ #endif // NAVIGATION_3D_DISABLED
+ #ifndef NAVIGATION_2D_DISABLED
+ 			navigation_server_2d = NavigationServer2DManager::get_singleton()->new_default_server();
++			if (!navigation_server_2d) {
++				navigation_server_2d = memnew(NavigationServer2DDummy);
++			}
+ 			navigation_server_2d->init();
+ #endif // NAVIGATION_2D_DISABLED
+ 			ERR_PRINT_ON;
+@@ -263,6 +277,9 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 		if (suite_name.contains("[Navigation3D]") && navigation_server_3d == nullptr) {
+ 			ERR_PRINT_OFF;
+ 			navigation_server_3d = NavigationServer3DManager::get_singleton()->new_default_server();
++			if (!navigation_server_3d) {
++				navigation_server_3d = memnew(NavigationServer3DDummy);
++			}
+ 			navigation_server_3d->init();
+ 			ERR_PRINT_ON;
+ 			return;
+@@ -273,6 +290,9 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 		if (suite_name.contains("[Navigation2D]") && navigation_server_2d == nullptr) {
+ 			ERR_PRINT_OFF;
+ 			navigation_server_2d = NavigationServer2DManager::get_singleton()->new_default_server();
++			if (!navigation_server_2d) {
++				navigation_server_2d = memnew(NavigationServer2DDummy);
++			}
+ 			navigation_server_2d->init();
+ 			ERR_PRINT_ON;
+ 			return;
+-- 
+2.55.0
+

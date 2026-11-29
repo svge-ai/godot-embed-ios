@@ -1,0 +1,49 @@
+From 0c6cef56aeb7283837f628fc02ffc04c5fedac2a Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Sat, 7 Nov 2026 19:55:19 +0200
+Subject: [PATCH 18/18] fix: remove unused includes flagged by Linux clangd
+
+---
+ drivers/egl/egl_manager.cpp                 | 1 -
+ servers/display/display_server_embedded.cpp | 8 --------
+ 2 files changed, 9 deletions(-)
+
+diff --git a/drivers/egl/egl_manager.cpp b/drivers/egl/egl_manager.cpp
+index 9d2aafc71c..c2150b21a2 100644
+--- a/drivers/egl/egl_manager.cpp
++++ b/drivers/egl/egl_manager.cpp
+@@ -36,7 +36,6 @@
+ #include "core/crypto/crypto_core.h"
+ #include "core/io/dir_access.h"
+ #include "core/io/file_access.h"
+-#include "core/os/os.h"
+ 
+ #ifdef WINDOWS_ENABLED
+ #include "drivers/gles3/rasterizer_gles3.h"
+diff --git a/servers/display/display_server_embedded.cpp b/servers/display/display_server_embedded.cpp
+index 9df4b1a559..71f341d152 100644
+--- a/servers/display/display_server_embedded.cpp
++++ b/servers/display/display_server_embedded.cpp
+@@ -30,19 +30,11 @@
+ 
+ #include "display_server_embedded.h"
+ 
+-#include "core/config/project_settings.h"
+-#include "core/io/file_access_pack.h"
+ #include "core/object/callable_mp.h"
+ #include "core/os/os.h"
+ #include "servers/display/native_menu.h"
+ #include "servers/rendering/rendering_server.h"
+ 
+-#ifdef RD_ENABLED
+-#if defined(VULKAN_ENABLED)
+-#include "drivers/vulkan/godot_vulkan.h"
+-#endif // VULKAN_ENABLED
+-#endif // RD_ENABLED
+-
+ Ref<RenderingNativeSurface> DisplayServerEmbedded::native_surface = nullptr;
+ 
+ DisplayServerEmbedded *DisplayServerEmbedded::get_singleton() {
+-- 
+2.55.0
+

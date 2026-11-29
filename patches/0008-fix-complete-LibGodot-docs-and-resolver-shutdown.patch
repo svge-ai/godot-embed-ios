@@ -1,0 +1,720 @@
+From 45294a7cf43d962f0f7617fd2d7be7606132d3be Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 08:37:22 +0200
+Subject: [PATCH 08/18] fix: complete LibGodot docs and resolver shutdown
+
+---
+ .github/workflows/libgodot_contract.yml       |   9 +
+ core/io/ip.cpp                                |  21 +-
+ core/io/ip.h                                  |   2 +
+ doc/classes/DisplayServerEmbedded.xml         |  77 +++++++
+ doc/classes/GDExtensionAPIDump.xml            |  41 ++++
+ doc/classes/RenderingNativeSurface.xml        |  11 +
+ doc/classes/RenderingNativeSurfaceAndroid.xml |  40 ++++
+ doc/classes/RenderingNativeSurfaceApple.xml   |  26 +++
+ doc/classes/RenderingNativeSurfaceVulkan.xml  |  20 ++
+ drivers/unix/ip_unix.h                        |   3 +
+ drivers/windows/ip_windows.h                  |   3 +
+ platform/web/ip_web.h                         |   4 +
+ tests/libgodot/project/.gitignore             |   2 +
+ tests/libgodot/project/.godot/.gdignore       |   1 -
+ .../project/.godot/editor/filesystem_cache10  |   3 -
+ ...lding-3070c538c03ee49b7677ff960a3f5195.cfg |   6 -
+ .../.godot/editor/project_metadata.cfg        |  11 -
+ .../.godot/global_script_class_cache.cfg      |   1 -
+ tests/libgodot/project/main.tscn              |   5 +-
+ tests/libgodot/project/pending_dns.gd         |   7 +
+ thirdparty/README.md                          |   2 +
+ .../0003-libgodot-library-loading.patch       | 194 ++++++++++++++++++
+ 22 files changed, 461 insertions(+), 28 deletions(-)
+ create mode 100644 doc/classes/DisplayServerEmbedded.xml
+ create mode 100644 doc/classes/GDExtensionAPIDump.xml
+ create mode 100644 doc/classes/RenderingNativeSurface.xml
+ create mode 100644 doc/classes/RenderingNativeSurfaceAndroid.xml
+ create mode 100644 doc/classes/RenderingNativeSurfaceApple.xml
+ create mode 100644 doc/classes/RenderingNativeSurfaceVulkan.xml
+ create mode 100644 tests/libgodot/project/.gitignore
+ delete mode 100644 tests/libgodot/project/.godot/.gdignore
+ delete mode 100644 tests/libgodot/project/.godot/editor/filesystem_cache10
+ delete mode 100644 tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
+ delete mode 100644 tests/libgodot/project/.godot/editor/project_metadata.cfg
+ delete mode 100644 tests/libgodot/project/.godot/global_script_class_cache.cfg
+ create mode 100644 tests/libgodot/project/pending_dns.gd
+ create mode 100644 thirdparty/glad/patches/0003-libgodot-library-loading.patch
+
+diff --git a/.github/workflows/libgodot_contract.yml b/.github/workflows/libgodot_contract.yml
+index 99019a035d..504a5e72a2 100644
+--- a/.github/workflows/libgodot_contract.yml
++++ b/.github/workflows/libgodot_contract.yml
+@@ -73,6 +73,15 @@ jobs:
+             "$GITHUB_WORKSPACE/bin/ci-library/libgodot.macos.template_debug.arm64.dylib" \
+             "$GITHUB_WORKSPACE/tests/libgodot/project" 2>&1 | tee "$RESULTS/lifecycle.log"
+ 
++      - name: Run pending DNS shutdown regression
++        shell: bash
++        run: |
++          set -euo pipefail
++          # This also checks that the standalone executable stops the worker
++          # before the concrete IP backend's virtual methods disappear.
++          bin/ci-editor/godot.macos.editor.universal --headless \
++            --path tests/libgodot/project --quit-after 1 2>&1 | tee "$RESULTS/dns-shutdown.log"
++
+       - name: Upload contract diagnostics
+         if: always()
+         uses: actions/upload-artifact@v7
+diff --git a/core/io/ip.cpp b/core/io/ip.cpp
+index 4cad641856..27e4c54da0 100644
+--- a/core/io/ip.cpp
++++ b/core/io/ip.cpp
+@@ -78,6 +78,9 @@ struct _IP_ResolverPrivate {
+ 
+ 	void resolve_queues() {
+ 		for (int i = 0; i < IP::RESOLVER_MAX_QUERIES; i++) {
++			if (thread_abort.is_set()) {
++				return;
++			}
+ 			if (queue[i].status.get() != IP::RESOLVER_STATUS_WAITING) {
+ 				continue;
+ 			}
+@@ -112,6 +115,9 @@ struct _IP_ResolverPrivate {
+ 
+ 		while (!ipr->thread_abort.is_set()) {
+ 			ipr->sem.wait();
++			if (ipr->thread_abort.is_set()) {
++				break;
++			}
+ 			ipr->resolve_queues();
+ 		}
+ 	}
+@@ -345,13 +351,18 @@ IP::IP() {
+ 	resolver->thread.start(_IP_ResolverPrivate::_thread_function, resolver);
+ }
+ 
++void IP::_stop_resolver() {
++	if (resolver->thread.is_started()) {
++		resolver->thread_abort.set();
++		resolver->sem.post();
++		resolver->thread.wait_to_finish();
++	}
++}
++
+ IP::~IP() {
++	_stop_resolver();
++	memdelete(resolver);
+ 	if (singleton == this) {
+ 		singleton = nullptr;
+ 	}
+-	resolver->thread_abort.set();
+-	resolver->sem.post();
+-	resolver->thread.wait_to_finish();
+-
+-	memdelete(resolver);
+ }
+diff --git a/core/io/ip.h b/core/io/ip.h
+index f9de6316b3..0836201ffc 100644
+--- a/core/io/ip.h
++++ b/core/io/ip.h
+@@ -69,6 +69,8 @@ private:
+ protected:
+ 	static inline IP *singleton = nullptr;
+ 	static void _bind_methods();
++	// Concrete backends must stop virtual resolver calls before their destruction.
++	void _stop_resolver();
+ 
+ 	PackedStringArray _get_local_addresses() const;
+ 	TypedArray<Dictionary> _get_local_interfaces() const;
+diff --git a/doc/classes/DisplayServerEmbedded.xml b/doc/classes/DisplayServerEmbedded.xml
+new file mode 100644
+index 0000000000..80c571b5b3
+--- /dev/null
++++ b/doc/classes/DisplayServerEmbedded.xml
+@@ -0,0 +1,77 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="DisplayServerEmbedded" inherits="DisplayServer" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Display server for rendering into surfaces supplied by a host application.
++	</brief_description>
++	<description>
++		Used by LibGodot when an application embeds Godot rendering in its native UI. The host supplies rendering surfaces, display information, and input events.
++	</description>
++	<tutorials>
++	</tutorials>
++	<methods>
++		<method name="detach_native_surface">
++			<return type="bool" />
++			<param index="0" name="window_id" type="int" />
++			<description>
++				Detaches the specified window on the Godot main thread. Returns [code]true[/code] after previous renderer access completes and engine references to the surface are released. Repeating a successful detach is allowed. Returns [code]false[/code] for an unknown window or when detaching cannot complete; the host must then retain native resources until full engine cleanup.
++			</description>
++		</method>
++		<method name="get_singleton" qualifiers="static">
++			<return type="DisplayServerEmbedded" />
++			<description>
++				Returns the active embedded display server, or [code]null[/code] when another display server is active.
++			</description>
++		</method>
++		<method name="resize_window">
++			<return type="void" />
++			<param index="0" name="size" type="Vector2i" />
++			<param index="1" name="id" type="int" />
++			<description>
++				Updates the size of the embedded window identified by [param id], in pixels.
++			</description>
++		</method>
++		<method name="set_content_scale">
++			<return type="void" />
++			<param index="0" name="content_scale" type="float" />
++			<description>
++				Updates the content scale reported by the embedded display server.
++			</description>
++		</method>
++		<method name="set_native_surface" qualifiers="static">
++			<return type="void" />
++			<param index="0" name="native_surface" type="RenderingNativeSurface" />
++			<description>
++				Assigns the main rendering surface before embedded display server initialization.
++			</description>
++		</method>
++		<method name="set_screen_get_dpi_callback" qualifiers="static">
++			<return type="void" />
++			<param index="0" name="callback" type="Callable" />
++			<description>
++				Sets the host callback used to query screen density in dots per inch.
++			</description>
++		</method>
++		<method name="set_screen_get_scale_callback" qualifiers="static">
++			<return type="void" />
++			<param index="0" name="callback" type="Callable" />
++			<description>
++				Sets the host callback used to query the screen scale.
++			</description>
++		</method>
++		<method name="set_screen_get_size_callback" qualifiers="static">
++			<return type="void" />
++			<param index="0" name="callback" type="Callable" />
++			<description>
++				Sets the host callback used to query the screen size.
++			</description>
++		</method>
++		<method name="touches_canceled">
++			<return type="void" />
++			<param index="0" name="idx" type="int" />
++			<param index="1" name="window" type="int" />
++			<description>
++				Cancels the touch identified by [param idx] in the specified [param window].
++			</description>
++		</method>
++	</methods>
++</class>
+diff --git a/doc/classes/GDExtensionAPIDump.xml b/doc/classes/GDExtensionAPIDump.xml
+new file mode 100644
+index 0000000000..2040b27a04
+--- /dev/null
++++ b/doc/classes/GDExtensionAPIDump.xml
+@@ -0,0 +1,41 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="GDExtensionAPIDump" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Generates and validates extension API descriptions.
++	</brief_description>
++	<description>
++		Editor-build utility for generating API metadata used by GDExtension bindings. It can include project-specific global and autoload classes when a project is loaded.
++	</description>
++	<tutorials>
++	</tutorials>
++	<methods>
++		<method name="dump_extension_api" qualifiers="static">
++			<return type="String" />
++			<description>
++				Returns the generated extension API as a JSON string.
++			</description>
++		</method>
++		<method name="generate_extension_api" qualifiers="static">
++			<return type="Dictionary" />
++			<param index="0" name="include_docs" type="bool" default="false" />
++			<description>
++				Returns extension API metadata. Includes class reference documentation when [param include_docs] is [code]true[/code].
++			</description>
++		</method>
++		<method name="generate_extension_json_file" qualifiers="static">
++			<return type="void" />
++			<param index="0" name="path" type="String" />
++			<param index="1" name="include_docs" type="bool" default="false" />
++			<description>
++				Writes extension API metadata to [param path]. Includes class reference documentation when [param include_docs] is [code]true[/code].
++			</description>
++		</method>
++		<method name="validate_extension_json_file" qualifiers="static">
++			<return type="int" enum="Error" />
++			<param index="0" name="path" type="String" />
++			<description>
++				Validates the extension API JSON at [param path] against the current engine API and returns an [enum Error] result.
++			</description>
++		</method>
++	</methods>
++</class>
+diff --git a/doc/classes/RenderingNativeSurface.xml b/doc/classes/RenderingNativeSurface.xml
+new file mode 100644
+index 0000000000..c284cb7562
+--- /dev/null
++++ b/doc/classes/RenderingNativeSurface.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="RenderingNativeSurface" inherits="RefCounted" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Reference-counted wrapper for a host-provided rendering surface.
++	</brief_description>
++	<description>
++		Used by LibGodot to render into a surface supplied by an embedding application. Assign a platform-specific surface with [method Window.set_native_surface]. Keep native resources valid until [method DisplayServerEmbedded.detach_native_surface] completes. Release host references to engine objects before destroying the Godot instance.
++	</description>
++	<tutorials>
++	</tutorials>
++</class>
+diff --git a/doc/classes/RenderingNativeSurfaceAndroid.xml b/doc/classes/RenderingNativeSurfaceAndroid.xml
+new file mode 100644
+index 0000000000..9c8af54b40
+--- /dev/null
++++ b/doc/classes/RenderingNativeSurfaceAndroid.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="RenderingNativeSurfaceAndroid" inherits="RenderingNativeSurface" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Rendering surface backed by an Android native window.
++	</brief_description>
++	<description>
++		Wraps an [code]ANativeWindow[/code] for LibGodot embedding. The embedding host owns the native window reference and must keep it valid until rendering has detached from the surface.
++	</description>
++	<tutorials>
++	</tutorials>
++	<methods>
++		<method name="create" qualifiers="static">
++			<return type="RenderingNativeSurfaceAndroid" />
++			<param index="0" name="window" type="int" />
++			<param index="1" name="width" type="int" />
++			<param index="2" name="height" type="int" />
++			<description>
++				Returns a wrapper for the native window pointer encoded in [param window], with the initial [param width] and [param height] in pixels.
++			</description>
++		</method>
++		<method name="get_height" qualifiers="const">
++			<return type="int" />
++			<description>
++				Returns the surface height in pixels.
++			</description>
++		</method>
++		<method name="get_width" qualifiers="const">
++			<return type="int" />
++			<description>
++				Returns the surface width in pixels.
++			</description>
++		</method>
++		<method name="get_window" qualifiers="const">
++			<return type="int" />
++			<description>
++				Returns the native window pointer encoded as an integer.
++			</description>
++		</method>
++	</methods>
++</class>
+diff --git a/doc/classes/RenderingNativeSurfaceApple.xml b/doc/classes/RenderingNativeSurfaceApple.xml
+new file mode 100644
+index 0000000000..06cdd998c0
+--- /dev/null
++++ b/doc/classes/RenderingNativeSurfaceApple.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="RenderingNativeSurfaceApple" inherits="RenderingNativeSurface" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Rendering surface backed by an Apple layer.
++	</brief_description>
++	<description>
++		Wraps an Apple rendering layer for LibGodot embedding. The wrapper retains its layer while alive. Native UI changes must follow Apple main-thread requirements.
++	</description>
++	<tutorials>
++	</tutorials>
++	<methods>
++		<method name="create" qualifiers="static">
++			<return type="RenderingNativeSurfaceApple" />
++			<param index="0" name="layer" type="int" />
++			<description>
++				Returns a wrapper for the native layer pointer encoded in [param layer]. A zero pointer requests a new layer.
++			</description>
++		</method>
++		<method name="get_layer">
++			<return type="int" />
++			<description>
++				Returns the native layer pointer encoded as an integer.
++			</description>
++		</method>
++	</methods>
++</class>
+diff --git a/doc/classes/RenderingNativeSurfaceVulkan.xml b/doc/classes/RenderingNativeSurfaceVulkan.xml
+new file mode 100644
+index 0000000000..fe3f024bd3
+--- /dev/null
++++ b/doc/classes/RenderingNativeSurfaceVulkan.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="UTF-8" ?>
++<class name="RenderingNativeSurfaceVulkan" inherits="RenderingNativeSurface" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
++	<brief_description>
++		Rendering surface backed by a Vulkan surface handle.
++	</brief_description>
++	<description>
++		Wraps a native Vulkan surface for LibGodot embedding. Availability depends on Vulkan support in the engine build.
++	</description>
++	<tutorials>
++	</tutorials>
++	<methods>
++		<method name="create" qualifiers="static">
++			<return type="RenderingNativeSurfaceVulkan" />
++			<param index="0" name="vulkan_surface" type="int" />
++			<description>
++				Returns a wrapper for the Vulkan surface handle encoded in [param vulkan_surface]. Returns [code]null[/code] if Vulkan is unavailable.
++			</description>
++		</method>
++	</methods>
++</class>
+diff --git a/drivers/unix/ip_unix.h b/drivers/unix/ip_unix.h
+index d82fa9cf21..cb04e371c6 100644
+--- a/drivers/unix/ip_unix.h
++++ b/drivers/unix/ip_unix.h
+@@ -46,6 +46,9 @@ public:
+ 
+ 	static void make_default();
+ 	IPUnix();
++	~IPUnix() {
++		_stop_resolver();
++	}
+ };
+ 
+ #endif // UNIX_ENABLED
+diff --git a/drivers/windows/ip_windows.h b/drivers/windows/ip_windows.h
+index 4123b41c5d..5db0c39457 100644
+--- a/drivers/windows/ip_windows.h
++++ b/drivers/windows/ip_windows.h
+@@ -46,6 +46,9 @@ public:
+ 
+ 	static void make_default();
+ 	IPWindows();
++	~IPWindows() {
++		_stop_resolver();
++	}
+ };
+ 
+ #endif // WINDOWS_ENABLED
+diff --git a/platform/web/ip_web.h b/platform/web/ip_web.h
+index 7f9ae44f38..4a956ad289 100644
+--- a/platform/web/ip_web.h
++++ b/platform/web/ip_web.h
+@@ -43,6 +43,10 @@ private:
+ 	}
+ 
+ public:
++	~IPWeb() {
++		_stop_resolver();
++	}
++
+ 	virtual void get_local_interfaces(HashMap<String, Interface_Info> *r_interfaces) const override {}
+ 
+ 	static void make_default() {
+diff --git a/tests/libgodot/project/.gitignore b/tests/libgodot/project/.gitignore
+new file mode 100644
+index 0000000000..7a24e547c2
+--- /dev/null
++++ b/tests/libgodot/project/.gitignore
+@@ -0,0 +1,2 @@
++.godot/
++*.gd.uid
+diff --git a/tests/libgodot/project/.godot/.gdignore b/tests/libgodot/project/.godot/.gdignore
+deleted file mode 100644
+index 8b13789179..0000000000
+--- a/tests/libgodot/project/.godot/.gdignore
++++ /dev/null
+@@ -1 +0,0 @@
+-
+diff --git a/tests/libgodot/project/.godot/editor/filesystem_cache10 b/tests/libgodot/project/.godot/editor/filesystem_cache10
+deleted file mode 100644
+index 74367325c3..0000000000
+--- a/tests/libgodot/project/.godot/editor/filesystem_cache10
++++ /dev/null
+@@ -1,3 +0,0 @@
+-78098b89c88a74ebe8c20117b8754620
+-::res://::1793921953
+-main.tscn::PackedScene::-1::1793921614::0::1::::<><><>0<>0<><>::
+diff --git a/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg b/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
+deleted file mode 100644
+index 9e8467b3fe..0000000000
+--- a/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
++++ /dev/null
+@@ -1,6 +0,0 @@
+-[folding]
+-
+-node_unfolds=[]
+-resource_unfolds=[]
+-nodes_folded=[]
+-animation_groups_folded=[]
+diff --git a/tests/libgodot/project/.godot/editor/project_metadata.cfg b/tests/libgodot/project/.godot/editor/project_metadata.cfg
+deleted file mode 100644
+index f066fb2d70..0000000000
+--- a/tests/libgodot/project/.godot/editor/project_metadata.cfg
++++ /dev/null
+@@ -1,11 +0,0 @@
+-[game_view]
+-
+-select_mode=0
+-
+-[editor_metadata]
+-
+-executable_path="/Users/preeternal/Projects/godot/bin/godot.macos.editor.arm64"
+-
+-[recent_files]
+-
+-scenes=["res://main.tscn"]
+diff --git a/tests/libgodot/project/.godot/global_script_class_cache.cfg b/tests/libgodot/project/.godot/global_script_class_cache.cfg
+deleted file mode 100644
+index 32c239432e..0000000000
+--- a/tests/libgodot/project/.godot/global_script_class_cache.cfg
++++ /dev/null
+@@ -1 +0,0 @@
+-list=[]
+diff --git a/tests/libgodot/project/main.tscn b/tests/libgodot/project/main.tscn
+index 2d3d0ef2f5..7a5ec188b7 100644
+--- a/tests/libgodot/project/main.tscn
++++ b/tests/libgodot/project/main.tscn
+@@ -1,3 +1,6 @@
+-[gd_scene format=3]
++[gd_scene load_steps=2 format=3]
++
++[ext_resource type="Script" path="res://pending_dns.gd" id="1"]
+ 
+ [node name="LifecycleTest" type="Node"]
++script = ExtResource("1")
+diff --git a/tests/libgodot/project/pending_dns.gd b/tests/libgodot/project/pending_dns.gd
+new file mode 100644
+index 0000000000..eef8d699dd
+--- /dev/null
++++ b/tests/libgodot/project/pending_dns.gd
+@@ -0,0 +1,7 @@
++extends Node
++
++
++func _ready() -> void:
++	# Leave work queued when the host immediately stops/destroys the instance.
++	for index in range(256):
++		IP.resolve_hostname_queue_item("localhost", IP.TYPE_ANY)
+diff --git a/thirdparty/README.md b/thirdparty/README.md
+index e5ad91f0e6..3ac2b8eebb 100644
+--- a/thirdparty/README.md
++++ b/thirdparty/README.md
+@@ -409,6 +409,8 @@ Patches:
+ 
+ - `0001-enable-both-gl-and-gles.patch` ([GH-72831](https://github.com/godotengine/godot/pull/72831))
+ - `0002-revert-egl_static-removal.patch` ([GH-107312](https://github.com/godotengine/godot/pull/107312))
++- `0003-libgodot-library-loading.patch`: LibGodot GL/EGL library selection and
++  unloading, adapted from Migeran's GLES embedding work ([GH-124015](https://github.com/godotengine/godot/pull/124015)).
+ 
+ 
+ ## glslang
+diff --git a/thirdparty/glad/patches/0003-libgodot-library-loading.patch b/thirdparty/glad/patches/0003-libgodot-library-loading.patch
+new file mode 100644
+index 0000000000..c8dbc2a618
+--- /dev/null
++++ b/thirdparty/glad/patches/0003-libgodot-library-loading.patch
+@@ -0,0 +1,194 @@
++diff --git a/thirdparty/glad/egl.c b/thirdparty/glad/egl.c
++index 3b260f4dd1..9822b3e375 100644
++--- a/thirdparty/glad/egl.c
+++++ b/thirdparty/glad/egl.c
++@@ -359,7 +359,15 @@ static GLADapiproc glad_egl_get_proc(void *vuserptr, const char* name) {
++ 
++ static void* _egl_handle = NULL;
++ 
++-static void* glad_egl_dlopen_handle(void) {
+++static const char** _egl_names = NULL;
+++static int _egl_count = 0;
+++
+++void gladSetupEGL(int eglc, const char* eglnames[]) {
+++    _egl_count = eglc;
+++    _egl_names = eglnames;
+++}
+++
+++static void* glad_egl_dlopen_handle() {
++ #if GLAD_PLATFORM_APPLE
++     static const char *NAMES[] = {"libEGL.dylib"};
++ #elif GLAD_PLATFORM_WIN32
++@@ -369,7 +377,11 @@ static void* glad_egl_dlopen_handle(void) {
++ #endif
++ 
++     if (_egl_handle == NULL) {
++-        _egl_handle = glad_get_dlopen_handle(NAMES, sizeof(NAMES) / sizeof(NAMES[0]));
+++        if (_egl_count == 0) {
+++            _egl_count = sizeof(NAMES) / sizeof(NAMES[0]);
+++            _egl_names = NAMES;
+++        }
+++        _egl_handle = glad_get_dlopen_handle(_egl_names, _egl_count);
++     }
++ 
++     return _egl_handle;
++@@ -407,10 +419,63 @@ int gladLoaderLoadEGL(EGLDisplay display) {
++ 
++ 
++ void gladLoaderUnloadEGL(void) {
+++    glad_eglBindAPI = NULL;
+++    glad_eglBindTexImage = NULL;
+++    glad_eglChooseConfig = NULL;
+++    glad_eglClientWaitSync = NULL;
+++    glad_eglCopyBuffers = NULL;
+++    glad_eglCreateContext = NULL;
+++    glad_eglCreateImage = NULL;
+++    glad_eglCreatePbufferFromClientBuffer = NULL;
+++    glad_eglCreatePbufferSurface = NULL;
+++    glad_eglCreatePixmapSurface = NULL;
+++    glad_eglCreatePlatformPixmapSurface = NULL;
+++    glad_eglCreatePlatformPixmapSurfaceEXT = NULL;
+++    glad_eglCreatePlatformWindowSurface = NULL;
+++    glad_eglCreatePlatformWindowSurfaceEXT = NULL;
+++    glad_eglCreateSync = NULL;
+++    glad_eglCreateWindowSurface = NULL;
+++    glad_eglDestroyContext = NULL;
+++    glad_eglDestroyImage = NULL;
+++    glad_eglDestroySurface = NULL;
+++    glad_eglDestroySync = NULL;
+++    glad_eglGetConfigAttrib = NULL;
+++    glad_eglGetConfigs = NULL;
+++    glad_eglGetCurrentContext = NULL;
+++    glad_eglGetCurrentDisplay = NULL;
+++    glad_eglGetCurrentSurface = NULL;
+++    glad_eglGetDisplay = NULL;
+++    glad_eglGetError = NULL;
+++    glad_eglGetPlatformDisplay = NULL;
+++    glad_eglGetPlatformDisplayEXT = NULL;
+++    glad_eglGetProcAddress = NULL;
+++    glad_eglGetSyncAttrib = NULL;
+++    glad_eglInitialize = NULL;
+++    glad_eglMakeCurrent = NULL;
+++    glad_eglQueryAPI = NULL;
+++    glad_eglQueryContext = NULL;
+++    glad_eglQueryString = NULL;
+++    glad_eglQuerySurface = NULL;
+++    glad_eglReleaseTexImage = NULL;
+++    glad_eglReleaseThread = NULL;
+++    glad_eglSetBlobCacheFuncsANDROID = NULL;
+++    glad_eglSurfaceAttrib = NULL;
+++    glad_eglSwapBuffers = NULL;
+++    glad_eglSwapInterval = NULL;
+++    glad_eglTerminate = NULL;
+++    glad_eglWaitClient = NULL;
+++    glad_eglWaitGL = NULL;
+++    glad_eglWaitNative = NULL;
+++    glad_eglWaitSync = NULL;
+++
++     if (_egl_handle != NULL) {
++         glad_close_dlopen_handle(_egl_handle);
++         _egl_handle = NULL;
++     }
+++    if (_egl_count != 0) {
+++        _egl_count = 0;
+++        _egl_names = NULL;
+++    }
++ }
++ 
++ #endif /* GLAD_EGL */
++diff --git a/thirdparty/glad/gl.c b/thirdparty/glad/gl.c
++index 0d4c77ed59..424c75d1a9 100644
++--- a/thirdparty/glad/gl.c
+++++ b/thirdparty/glad/gl.c
++@@ -2348,7 +2348,7 @@ int gladLoadGLES2UserPtr( GLADuserptrloadfunc load, void *userptr) {
++     int version;
++ 
++     glad_glGetString = (PFNGLGETSTRINGPROC) load(userptr, "glGetString");
++-    if(glad_glGetString == NULL) return 0;
+++    if(glad_glGetString == NULL) return -1; // Could not load glGetString
++     version = glad_gl_find_core_gles2();
++ 
++     glad_gl_load_GL_ES_VERSION_2_0(load, userptr);
++@@ -2356,7 +2356,7 @@ int gladLoadGLES2UserPtr( GLADuserptrloadfunc load, void *userptr) {
++     glad_gl_load_GL_ES_VERSION_3_1(load, userptr);
++     glad_gl_load_GL_ES_VERSION_3_2(load, userptr);
++ 
++-    if (!glad_gl_find_extensions_gles2()) return 0;
+++    if (!glad_gl_find_extensions_gles2()) return -3; // Could not load extensions
++     glad_gl_load_GL_OVR_multiview(load, userptr);
++ 
++ 
++@@ -2650,6 +2650,14 @@ static GLADapiproc glad_gles2_get_proc(void *vuserptr, const char* name) {
++ 
++ static void* _glad_GLES2_loader_handle = NULL;
++ 
+++static const char** _gl_names = NULL;
+++static int _gl_count = 0;
+++
+++void gladSetupGLES2(int glc, const char* glnames[]) {
+++    _gl_count = glc;
+++    _gl_names = glnames;
+++}
+++
++ static void* glad_gles2_dlopen_handle(void) {
++ #if GLAD_PLATFORM_EMSCRIPTEN
++ #elif GLAD_PLATFORM_APPLE
++@@ -2665,7 +2673,11 @@ static void* glad_gles2_dlopen_handle(void) {
++     return NULL;
++ #else
++     if (_glad_GLES2_loader_handle == NULL) {
++-        _glad_GLES2_loader_handle = glad_get_dlopen_handle(NAMES, sizeof(NAMES) / sizeof(NAMES[0]));
+++        if (_gl_count == 0) {
+++            _gl_count = sizeof(NAMES) / sizeof(NAMES[0]);
+++            _gl_names = NAMES;
+++        }
+++        _glad_GLES2_loader_handle = glad_get_dlopen_handle(_gl_names, _gl_count);
++     }
++ 
++     return _glad_GLES2_loader_handle;
++@@ -2710,7 +2722,7 @@ int gladLoaderLoadGLES2(void) {
++ 
++         version = gladLoadGLES2UserPtr(glad_gles2_get_proc, &userptr);
++ 
++-        if (!version && did_load) {
+++        if (version <= 0 && did_load) {
++             gladLoaderUnloadGLES2();
++         }
++     }
++@@ -2726,6 +2738,10 @@ void gladLoaderUnloadGLES2(void) {
++         glad_close_dlopen_handle(_glad_GLES2_loader_handle);
++         _glad_GLES2_loader_handle = NULL;
++     }
+++    if (_gl_count != 0) {
+++        _gl_count = 0;
+++        _gl_names = NULL;
+++    }
++ }
++ 
++ #endif /* GLAD_GLES2 */
++diff --git a/thirdparty/glad/glad/egl.h b/thirdparty/glad/glad/egl.h
++index e8363c8735..fdca5d800b 100644
++--- a/thirdparty/glad/glad/egl.h
+++++ b/thirdparty/glad/glad/egl.h
++@@ -562,6 +562,8 @@ GLAD_API_CALL int gladLoadEGL(EGLDisplay display, GLADloadfunc load);
++ 
++ #ifdef GLAD_EGL
++ 
+++GLAD_API_CALL void gladSetupEGL(int eglc, const char* eglNames[]);
+++
++ GLAD_API_CALL int gladLoaderLoadEGL(EGLDisplay display);
++ 
++ GLAD_API_CALL void gladLoaderUnloadEGL(void);
++diff --git a/thirdparty/glad/glad/gl.h b/thirdparty/glad/glad/gl.h
++index 091b60c3e2..85ed196cb1 100644
++--- a/thirdparty/glad/glad/gl.h
+++++ b/thirdparty/glad/glad/gl.h
++@@ -4582,6 +4582,8 @@ GLAD_API_CALL void gladLoaderUnloadGL(void);
++ #endif
++ #ifdef GLAD_GLES2
++ 
+++GLAD_API_CALL void gladSetupGLES2(int glc, const char *glnames[]);
+++
++ GLAD_API_CALL int gladLoaderLoadGLES2(void);
++ GLAD_API_CALL void gladLoaderUnloadGLES2(void);
++ 
+-- 
+2.55.0
+

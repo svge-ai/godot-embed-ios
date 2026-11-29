@@ -1,0 +1,200 @@
+From 6e0e22f50a31028231e80c7dced537d97cad970d Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 21:10:11 +0200
+Subject: [PATCH 15/18] fix: include SDL device helpers in iOS libraries
+
+---
+ .github/workflows/libgodot_builds.yml         |  8 ++++--
+ drivers/sdl/SCsub                             |  2 +-
+ tests/libgodot/check_library.py               | 28 +++++++++++++++++--
+ tests/python_build/validate_libgodot_ci.py    | 21 ++++++++++++++
+ .../python_build/validate_libgodot_sources.py |  9 ++++++
+ 5 files changed, 62 insertions(+), 6 deletions(-)
+
+diff --git a/.github/workflows/libgodot_builds.yml b/.github/workflows/libgodot_builds.yml
+index 29ccc648c8..f50e125c55 100644
+--- a/.github/workflows/libgodot_builds.yml
++++ b/.github/workflows/libgodot_builds.yml
+@@ -26,7 +26,7 @@ jobs:
+             target: template_release
+             library-type: static_library
+             cache-name: libgodot-ios-arm64-static-release-v1
+-            flags: vulkan=no metal=yes
++            flags: vulkan=no metal=yes sdl=yes builtin_sdl=yes
+             library: bin/libgodot.ios.template_release.arm64.a
+           - name: macOS arm64 shared library
+             platform: macos
+@@ -98,6 +98,7 @@ jobs:
+           LIBRARY: ${{ matrix.library }}
+         run: |
+           set -euo pipefail
++          manifest_args=(--manifest "$RESULTS/manifest.json")
+           if [ "${{ matrix.platform }}" = android ]; then
+             NDK_VERSION="$(python -c "import runpy; print(runpy.run_path('platform/android/detect.py')['get_ndk_version']())")"
+             NDK_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+@@ -110,12 +111,15 @@ jobs:
+             test "$(cat "$RESULTS/architecture.txt")" = arm64
+             nm -gU "$LIBRARY" > "$RESULTS/symbols.txt"
+             xcodebuild -version > "$RESULTS/toolchain.txt"
++            if [ "${{ matrix.platform }}" = ios ]; then
++              manifest_args+=(--require-ios-sdl)
++            fi
+           fi
+           python tests/libgodot/check_library.py \
+             --platform "${{ matrix.platform }}" --target "${{ matrix.target }}" \
+             --library-type "${{ matrix.library-type }}" --revision "$GITHUB_SHA" \
+             --library "$LIBRARY" --symbols "$RESULTS/symbols.txt" \
+-            --manifest "$RESULTS/manifest.json"
++            "${manifest_args[@]}"
+           cp "$LIBRARY" "$RESULTS/"
+ 
+       - name: Save library build cache
+diff --git a/drivers/sdl/SCsub b/drivers/sdl/SCsub
+index c8591b0f37..c03089e16c 100644
+--- a/drivers/sdl/SCsub
++++ b/drivers/sdl/SCsub
+@@ -146,7 +146,6 @@ if env["builtin_sdl"]:
+     elif env["platform"] == "macos":
+         env_sdl.Append(CPPDEFINES=["SDL_PLATFORM_MACOS"])
+         thirdparty_sources += [
+-            "core/ios/SDL_iosdevice.m",
+             "core/unix/SDL_appid.c",
+             "core/unix/SDL_poll.c",
+             "haptic/darwin/SDL_syshaptic.c",
+@@ -196,6 +195,7 @@ if env["builtin_sdl"]:
+             env_sdl.Append(CPPDEFINES=["SDL_PLATFORM_VISIONOS"])
+ 
+         thirdparty_sources += [
++            "core/ios/SDL_iosdevice.m",
+             "core/unix/SDL_appid.c",
+             "core/unix/SDL_poll.c",
+             "haptic/dummy/SDL_syshaptic.c",
+diff --git a/tests/libgodot/check_library.py b/tests/libgodot/check_library.py
+index cdc824e9fb..26e283c0c4 100644
+--- a/tests/libgodot/check_library.py
++++ b/tests/libgodot/check_library.py
+@@ -9,7 +9,13 @@ from typing import Any
+ 
+ 
+ def library_manifest(
+-    library: Path, symbols: Path, platform: str, revision: str, target: str, library_type: str
++    library: Path,
++    symbols: Path,
++    platform: str,
++    revision: str,
++    target: str,
++    library_type: str,
++    require_ios_sdl: bool = False,
+ ) -> dict[str, Any]:
+     if not re.fullmatch(r"[0-9a-f]{40}", revision):
+         raise ValueError("Expected a full Git commit SHA")
+@@ -24,11 +30,17 @@ def library_manifest(
+             defined.add(parts[-1].removeprefix("_"))
+     if missing := required - defined:
+         raise ValueError(f"Missing defined C exports: {sorted(missing)}")
++    sdl_symbols = {"SDL_IsTablet", "SDL_IsTV", "SDL_IsIPad", "SDL_IsAppleTV"}
++    if require_ios_sdl:
++        if platform != "ios":
++            raise ValueError("The iOS SDL check requires an iOS library")
++        if missing := sdl_symbols - defined:
++            raise ValueError(f"Missing defined iOS SDL symbols: {sorted(missing)}")
+     digest = hashlib.sha256()
+     with library.open("rb") as stream:
+         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+             digest.update(chunk)
+-    return {
++    result = {
+         "revision": revision,
+         "platform": platform,
+         "architecture": "arm64",  # Checked with lipo/readelf by the build job.
+@@ -39,6 +51,9 @@ def library_manifest(
+         "sha256": digest.hexdigest(),
+         "exports": sorted(required),
+     }
++    if require_ios_sdl:
++        result["ios_sdl_symbols"] = sorted(sdl_symbols)
++    return result
+ 
+ 
+ def main() -> None:
+@@ -51,10 +66,17 @@ def main() -> None:
+     parser.add_argument("--symbols", type=Path, required=True)
+     parser.add_argument("--manifest", type=Path, required=True)
+     parser.add_argument("--verify", action="store_true")
++    parser.add_argument("--require-ios-sdl", action="store_true")
+     args = parser.parse_args()
+     try:
+         result = library_manifest(
+-            args.library, args.symbols, args.platform, args.revision, args.target, args.library_type
++            args.library,
++            args.symbols,
++            args.platform,
++            args.revision,
++            args.target,
++            args.library_type,
++            args.require_ios_sdl,
+         )
+         if args.verify:
+             if json.loads(args.manifest.read_text()) != result:
+diff --git a/tests/python_build/validate_libgodot_ci.py b/tests/python_build/validate_libgodot_ci.py
+index a7987bd78a..21ce3f1bb1 100644
+--- a/tests/python_build/validate_libgodot_ci.py
++++ b/tests/python_build/validate_libgodot_ci.py
+@@ -85,6 +85,27 @@ class LibraryContract(unittest.TestCase):
+         result = library_manifest(self.library, self.symbols, "macos", "a" * 40, "template_debug", "shared_library")
+         self.assertIn("libgodot_destroy_godot_instance", result["exports"])
+ 
++    def test_ios_archive_requires_device_helper_definitions(self):
++        exports = self.symbols.read_text()
++        sdl = {"SDL_IsTablet", "SDL_IsTV", "SDL_IsIPad", "SDL_IsAppleTV"}
++        for missing in (sdl, {"SDL_IsIPad"}, {"SDL_IsAppleTV"}):
++            with self.subTest(missing=missing):
++                self.symbols.write_text(
++                    exports
++                    + "".join(f"0000 T _{name}\n" for name in sorted(sdl - missing))
++                    + "".join(f"         U _{name}\n" for name in sorted(missing))
++                )
++                with self.assertRaisesRegex(ValueError, "Missing defined iOS SDL symbols"):
++                    library_manifest(
++                        self.library, self.symbols, "ios", "a" * 40, "template_release", "static_library", True
++                    )
++        self.symbols.write_text(exports + "".join(f"0000 T _{name}\n" for name in sorted(sdl)))
++        result = library_manifest(
++            self.library, self.symbols, "ios", "a" * 40, "template_release", "static_library", True
++        )
++        self.assertEqual(result["ios_sdl_symbols"], sorted(sdl))
++        self.assertEqual(result["exports"], ["libgodot_create_godot_instance", "libgodot_destroy_godot_instance"])
++
+     def test_undefined_or_mangled_exports_fail(self):
+         for symbol in ("U _libgodot_create_godot_instance", "T __Z_libgodot_create_godot_instance"):
+             with self.subTest(symbol=symbol):
+diff --git a/tests/python_build/validate_libgodot_sources.py b/tests/python_build/validate_libgodot_sources.py
+index ff8fabbc77..921bc20ffc 100644
+--- a/tests/python_build/validate_libgodot_sources.py
++++ b/tests/python_build/validate_libgodot_sources.py
+@@ -22,6 +22,7 @@ class SourceEnvironment(dict[str, Any]):
+             LIBSUFFIX=".a",
+             LIBS=[],
+             generate_bundle=False,
++            builtin_sdl=True,
+         )
+         if angle_libs is not None:
+             self["angle_libs"] = angle_libs
+@@ -106,6 +107,14 @@ def collect(script, library_type, **drivers):
+ 
+ 
+ class LibGodotSources(unittest.TestCase):
++    def test_sdl_device_helpers_selected_for_apple_mobile(self):
++        helper = ROOT / "thirdparty/sdl/core/ios/SDL_iosdevice.m"
++        for platform in ("ios", "visionos", "macos", "android", "windows", "linuxbsd"):
++            with self.subTest(platform=platform):
++                env = collect("drivers/sdl/SCsub", "static_library", platform=platform)
++                self.assertEqual(helper in env.sources, platform in ("ios", "visionos"))
++                self.assertEqual(len(env.sources), len(set(env.sources)))
++
+     def test_gl_context_platform_options(self):
+         for platform in ("web", "macos", "windows", "linuxbsd", "android", "ios"):
+             with self.subTest(platform=platform):
+-- 
+2.55.0
+

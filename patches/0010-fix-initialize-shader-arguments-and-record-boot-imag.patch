@@ -1,0 +1,273 @@
+From 6853248b04f3df0d7e9156adefdc49e4c0b9da60 Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 13:23:39 +0200
+Subject: [PATCH 10/18] fix: initialize shader arguments and record boot image
+ API changes
+
+---
+ .../4.6-stable/LibGodot-window-boot-image.txt |  22 ++++
+ servers/rendering/shader_language.h           |  10 +-
+ .../rendering/test_rendering_server.cpp       |  85 ++++++++++++++
+ .../rendering/test_shader_language.cpp        | 105 ++++++++++++++++++
+ 4 files changed, 217 insertions(+), 5 deletions(-)
+ create mode 100644 misc/extension_api_validation/4.6-stable/LibGodot-window-boot-image.txt
+ create mode 100644 tests/servers/rendering/test_rendering_server.cpp
+ create mode 100644 tests/servers/rendering/test_shader_language.cpp
+
+diff --git a/misc/extension_api_validation/4.6-stable/LibGodot-window-boot-image.txt b/misc/extension_api_validation/4.6-stable/LibGodot-window-boot-image.txt
+new file mode 100644
+index 0000000000..31c8da1cab
+--- /dev/null
++++ b/misc/extension_api_validation/4.6-stable/LibGodot-window-boot-image.txt
+@@ -0,0 +1,22 @@
++LibGodot window-aware boot images
++--------------------------------
++
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image/arguments': size changed value in new API, from 4 to 5.
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image/arguments/3': default_value changed value in new API, from "true" to "0".
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image/arguments/3': type changed value in new API, from "bool" to "int".
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image_with_stretch/arguments': size changed value in new API, from 4 to 5.
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image_with_stretch/arguments/3': default_value changed value in new API, from "true" to "0".
++Validate extension JSON: Error: Field 'classes/RenderingServer/methods/set_boot_image_with_stretch/arguments/3': type changed value in new API, from "bool" to "int".
++
++The LibGodot fork inserts an optional window_id before use_filter so embedded
++hosts can select the target window. This is an intentional fork API change;
++source callers must pass the window ID before the filter or use named arguments.
++The current five-argument API and generated bindings must remain unchanged.
++
++Existing GDExtension binaries retain their four-argument bool filter through
++RenderingServer's _compat_47 bindings, which forward to MAIN_WINDOW_ID.
++Legacy hashes are 3759744527 and 2244367877 for set_boot_image, and 1104470771
++for set_boot_image_with_stretch. Their argument types and defaults are covered
++by the RenderingServer unit tests, in addition to the LibGodot API/C ABI checks.
++The generic validator compares argument arrays before checking compatible hashes,
++so it still reports these six structural differences. No other errors are allowed.
+diff --git a/servers/rendering/shader_language.h b/servers/rendering/shader_language.h
+index 36ffde7ca4..7c26618cb0 100644
+--- a/servers/rendering/shader_language.h
++++ b/servers/rendering/shader_language.h
+@@ -749,14 +749,14 @@ public:
+ 			StringName struct_name;
+ 			DataPrecision precision;
+ 			//for passing textures as arguments
+-			bool tex_argument_check;
++			bool tex_argument_check = false;
+ 			TextureFilter tex_argument_filter;
+ 			TextureRepeat tex_argument_repeat;
+-			bool tex_builtin_check;
++			bool tex_builtin_check = false;
+ 			StringName tex_builtin;
+-			ShaderNode::Uniform::Hint tex_hint;
+-			bool is_const;
+-			int array_size;
++			ShaderNode::Uniform::Hint tex_hint = ShaderNode::Uniform::HINT_NONE;
++			bool is_const = false;
++			int array_size = 0;
+ 
+ 			HashMap<StringName, HashSet<int>> tex_argument_connect;
+ 		};
+diff --git a/tests/servers/rendering/test_rendering_server.cpp b/tests/servers/rendering/test_rendering_server.cpp
+new file mode 100644
+index 0000000000..2078c407c9
+--- /dev/null
++++ b/tests/servers/rendering/test_rendering_server.cpp
+@@ -0,0 +1,85 @@
++/**************************************************************************/
++/*  test_rendering_server.cpp                                             */
++/**************************************************************************/
++/*                         This file is part of:                          */
++/*                             GODOT ENGINE                               */
++/*                        https://godotengine.org                         */
++/**************************************************************************/
++/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
++/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
++/*                                                                        */
++/* Permission is hereby granted, free of charge, to any person obtaining  */
++/* a copy of this software and associated documentation files (the        */
++/* "Software"), to deal in the Software without restriction, including    */
++/* without limitation the rights to use, copy, modify, merge, publish,    */
++/* distribute, sublicense, and/or sell copies of the Software, and to     */
++/* permit persons to whom the Software is furnished to do so, subject to  */
++/* the following conditions:                                              */
++/*                                                                        */
++/* The above copyright notice and this permission notice shall be         */
++/* included in all copies or substantial portions of the Software.        */
++/*                                                                        */
++/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
++/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
++/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
++/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
++/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
++/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
++/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
++/**************************************************************************/
++
++#include "tests/test_macros.h"
++
++TEST_FORCE_LINK(test_rendering_server)
++
++#include "core/extension/gdextension.h"
++#include "core/object/class_db.h"
++#include "core/object/method_bind.h"
++
++namespace TestRenderingServer {
++
++#ifndef DISABLE_DEPRECATED
++TEST_CASE("[RenderingServer] Boot image legacy filters remain bool arguments") {
++	auto get_method_bind = reinterpret_cast<GDExtensionInterfaceClassdbGetMethodBind>(GDExtension::get_interface_function("classdb_get_method_bind"));
++	REQUIRE(get_method_bind != nullptr);
++	if (!get_method_bind) {
++		return;
++	}
++	const StringName class_name = "RenderingServer";
++	const struct {
++		const char *name;
++		uint64_t hash;
++	} legacy_methods[] = {
++		{ "set_boot_image", 3759744527 },
++		{ "set_boot_image", 2244367877 },
++		{ "set_boot_image_with_stretch", 1104470771 },
++	};
++	for (const auto &legacy : legacy_methods) {
++		INFO(String(legacy.name), " hash ", legacy.hash);
++		const StringName method_name = legacy.name;
++		const MethodBind *method = static_cast<const MethodBind *>(get_method_bind(&class_name, &method_name, legacy.hash));
++		REQUIRE(method != nullptr);
++		if (!method) {
++			continue;
++		}
++		REQUIRE_EQ(method->get_argument_count(), 4);
++		CHECK_EQ(method->get_argument_type(3), Variant::BOOL);
++		CHECK_EQ(method->get_default_argument(3).get_type(), Variant::BOOL);
++		CHECK(bool(method->get_default_argument(3)));
++	}
++	for (const char *name : { "set_boot_image", "set_boot_image_with_stretch" }) {
++		MethodBind *method = ClassDB::get_method("RenderingServer", name);
++		REQUIRE(method != nullptr);
++		if (!method) {
++			continue;
++		}
++		REQUIRE_EQ(method->get_argument_count(), 5);
++		CHECK_EQ(method->get_argument_type(3), Variant::INT);
++		CHECK_EQ(method->get_argument_type(4), Variant::BOOL);
++		CHECK_EQ(int64_t(method->get_default_argument(3)), 0);
++		CHECK(bool(method->get_default_argument(4)));
++	}
++}
++#endif // DISABLE_DEPRECATED
++
++} // namespace TestRenderingServer
+diff --git a/tests/servers/rendering/test_shader_language.cpp b/tests/servers/rendering/test_shader_language.cpp
+new file mode 100644
+index 0000000000..6fb3b5c83e
+--- /dev/null
++++ b/tests/servers/rendering/test_shader_language.cpp
+@@ -0,0 +1,105 @@
++/**************************************************************************/
++/*  test_shader_language.cpp                                              */
++/**************************************************************************/
++/*                         This file is part of:                          */
++/*                             GODOT ENGINE                               */
++/*                        https://godotengine.org                         */
++/**************************************************************************/
++/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
++/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
++/*                                                                        */
++/* Permission is hereby granted, free of charge, to any person obtaining  */
++/* a copy of this software and associated documentation files (the        */
++/* "Software"), to deal in the Software without restriction, including    */
++/* without limitation the rights to use, copy, modify, merge, publish,    */
++/* distribute, sublicense, and/or sell copies of the Software, and to     */
++/* permit persons to whom the Software is furnished to do so, subject to  */
++/* the following conditions:                                              */
++/*                                                                        */
++/* The above copyright notice and this permission notice shall be         */
++/* included in all copies or substantial portions of the Software.        */
++/*                                                                        */
++/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
++/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
++/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
++/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
++/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
++/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
++/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
++/**************************************************************************/
++
++#include "tests/test_macros.h"
++
++TEST_FORCE_LINK(test_shader_language)
++
++#include "servers/rendering/shader_language.h"
++#include "servers/rendering/shader_types.h"
++
++namespace TestShaderLanguage {
++
++TEST_CASE("[ShaderLanguage] Argument copies initialize texture metadata") {
++	using Argument = ShaderLanguage::FunctionNode::Argument;
++	// Parser arguments may reuse nonzero stack storage. Copying them into the
++	// argument vector must not read an uninitialized Hint or bool.
++	alignas(Argument) uint8_t storage[sizeof(Argument)];
++	memset(storage, 0xa5, sizeof(storage));
++	Argument *argument = memnew_placement(storage, Argument);
++	argument->qualifier = ShaderLanguage::ARGUMENT_QUALIFIER_IN;
++	argument->type = ShaderLanguage::TYPE_FLOAT;
++	argument->precision = ShaderLanguage::PRECISION_DEFAULT;
++	argument->tex_argument_filter = ShaderLanguage::FILTER_DEFAULT;
++	argument->tex_argument_repeat = ShaderLanguage::REPEAT_DEFAULT;
++	Vector<Argument> arguments;
++	arguments.push_back(*argument);
++	argument->~Argument();
++
++	CHECK_EQ(arguments[0].tex_hint, ShaderLanguage::ShaderNode::Uniform::HINT_NONE);
++	CHECK_FALSE(arguments[0].tex_argument_check);
++	CHECK_FALSE(arguments[0].tex_builtin_check);
++	CHECK_FALSE(arguments[0].is_const);
++	CHECK_EQ(arguments[0].array_size, 0);
++}
++
++TEST_CASE("[ShaderLanguage] Scalar and sampler function arguments compile") {
++	ShaderLanguage language;
++	ShaderLanguage::ShaderCompileInfo info;
++	ShaderTypes *types = ShaderTypes::get_singleton();
++	REQUIRE(types != nullptr);
++	info.functions = types->get_functions(RSE::SHADER_SPATIAL);
++	info.render_modes = types->get_modes(RSE::SHADER_SPATIAL);
++	info.stencil_modes = types->get_stencil_modes(RSE::SHADER_SPATIAL);
++	info.shader_types = types->get_types();
++
++	const String code =
++			"shader_type spatial;\n"
++			"uniform sampler2D source : source_color, filter_linear, repeat_disable;\n"
++			"float doubled(float value) { return value * 2.0; }\n"
++			"vec4 read_color(sampler2D image, vec2 uv) { return texture(image, uv); }\n"
++			"void fragment() { ALBEDO = read_color(source, UV).rgb * doubled(0.5); }\n";
++	const Error result = language.compile(code, info);
++	INFO(language.get_error_text());
++	REQUIRE_EQ(result, OK);
++	const auto *shader = language.get_shader();
++	REQUIRE(shader != nullptr);
++	bool found_scalar = false;
++	bool found_sampler = false;
++	for (const auto &function : shader->vfunctions) {
++		if (function.name == "doubled") {
++			found_scalar = true;
++			REQUIRE_EQ(function.function->arguments.size(), 1);
++			CHECK_EQ(function.function->arguments[0].tex_hint, ShaderLanguage::ShaderNode::Uniform::HINT_NONE);
++		} else if (function.name == "read_color") {
++			found_sampler = true;
++			REQUIRE_EQ(function.function->arguments.size(), 2);
++			// Source color is sanitized to HINT_NONE for function arguments.
++			CHECK_EQ(function.function->arguments[0].tex_hint, ShaderLanguage::ShaderNode::Uniform::HINT_NONE);
++			CHECK_EQ(function.function->arguments[0].tex_argument_filter, ShaderLanguage::FILTER_LINEAR);
++			CHECK_EQ(function.function->arguments[0].tex_argument_repeat, ShaderLanguage::REPEAT_DISABLE);
++			CHECK_EQ(function.function->arguments[1].tex_hint, ShaderLanguage::ShaderNode::Uniform::HINT_NONE);
++		}
++	}
++	CHECK(found_scalar);
++	CHECK(found_sampler);
++}
++
++} // namespace TestShaderLanguage
+-- 
+2.55.0
+

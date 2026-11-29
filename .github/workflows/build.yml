@@ -1,0 +1,25 @@
+# Manual only: macOS minutes on a private repository are billed, so nothing runs without someone pressing "Run".
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      sim_metal:
+        description: "Try a Metal simulator slice (upstream Godot turns Metal off for the simulator; expect OpenGL ES)"
+        default: "no"
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (official Godot + patches/)
+        env:
+          SIM_METAL: ${{ inputs.sim_metal }}
+        run: scripts/build.sh && scripts/package_framework.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libgodot-ios
+          path: |
+            out/libgodot-dynamic.xcframework
+            out/libgodot-cpp.xcframework
+          retention-days: 14

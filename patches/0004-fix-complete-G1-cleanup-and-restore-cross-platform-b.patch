@@ -1,0 +1,1621 @@
+From 2cb3d6f33017eb189bb184fd1f00ff8dd811e4bd Mon Sep 17 00:00:00 2001
+From: Preeternal <preeternal@gmail.com>
+Date: Fri, 6 Nov 2026 02:07:12 +0200
+Subject: [PATCH 04/18] fix: complete G1 cleanup and restore cross-platform
+ builds
+
+---
+ .pre-commit-config.yaml                       |   2 +-
+ core/io/libgodot_logger.cpp                   |   2 +-
+ core/register_core_types.cpp                  |   1 +
+ doc/classes/RenderingServer.xml               |   6 +-
+ .../rendering_context_driver_vulkan_apple.h   |   1 +
+ drivers/gl_context/SCsub                      |   6 +-
+ drivers/gles3/storage/config.h                |   4 +
+ .../metal/rendering_context_driver_metal.h    |   1 +
+ .../rendering_context_driver_vulkan.cpp       |   2 +-
+ .../vulkan/rendering_context_driver_vulkan.h  |   1 +
+ .../rendering_native_surface_vulkan.cpp       |   4 +-
+ .../vulkan/rendering_native_surface_vulkan.h  |   2 +-
+ main/main.cpp                                 | 137 +++++++++++----
+ .../2d/godot_navigation_server_2d.cpp         |   1 +
+ platform/android/libgodot_android.cpp         |   4 +-
+ platform/android/libgodot_android.h           |   8 +-
+ platform/android/platform_egl.h               |   4 +
+ .../rendering_context_driver_vulkan_android.h |   1 +
+ platform/ios/libgodot_ios.mm                  |   5 +-
+ platform/linuxbsd/libgodot_linuxbsd.cpp       |   5 +-
+ .../rendering_context_driver_vulkan_wayland.h |   1 +
+ platform/linuxbsd/x11/gl_manager_x11_egl.h    |   2 +-
+ .../x11/rendering_context_driver_vulkan_x11.h |   1 +
+ platform/macos/libgodot_macos.mm              |   5 +-
+ .../rendering_context_driver_vulkan_macos.h   |   1 +
+ platform/windows/gl_manager_windows_angle.h   |   2 +-
+ platform/windows/libgodot_windows.cpp         |   5 +-
+ .../rendering_context_driver_vulkan_windows.h |   1 +
+ scene/2d/physics/static_body_2d.h             |   6 +-
+ scene/2d/polygon_2d.cpp                       |  17 +-
+ scene/2d/tile_map.cpp                         |   8 +
+ scene/2d/tile_map.h                           |   1 +
+ scene/2d/tile_map_layer.cpp                   |   8 +
+ scene/2d/tile_map_layer.h                     |   1 +
+ scene/main/window.cpp                         |   4 +-
+ scene/register_scene_types.cpp                |  71 +++++---
+ scene/register_scene_types.h                  |   2 +
+ servers/audio/audio_driver_dummy.cpp          |   1 +
+ servers/audio/audio_server.cpp                |   9 +
+ servers/audio/audio_server.h                  |   1 +
+ servers/display/display_server_embedded.cpp   |   4 +-
+ .../navigation_2d/navigation_server_2d.cpp    |   1 +
+ .../navigation_3d/navigation_server_3d.cpp    |   1 +
+ servers/rendering/rendering_server.compat.inc |  10 ++
+ servers/rendering/rendering_server.cpp        |   4 +-
+ servers/rendering/rendering_server.h          |   2 +
+ tests/core/io/test_tcp_server.cpp             |   7 +-
+ tests/libgodot/lifecycle_host.cc              | 164 ++++++++++++++++++
+ tests/libgodot/project/.godot/.gdignore       |   1 +
+ .../project/.godot/editor/filesystem_cache10  |   3 +
+ ...lding-3070c538c03ee49b7677ff960a3f5195.cfg |   6 +
+ .../.godot/editor/project_metadata.cfg        |  11 ++
+ .../.godot/global_script_class_cache.cfg      |   1 +
+ tests/libgodot/project/main.tscn              |   3 +
+ tests/libgodot/project/project.godot          |   5 +
+ .../python_build/validate_libgodot_sources.py |  25 ++-
+ tests/test_main.cpp                           |  22 +++
+ 57 files changed, 506 insertions(+), 108 deletions(-)
+ create mode 100644 tests/libgodot/lifecycle_host.cc
+ create mode 100644 tests/libgodot/project/.godot/.gdignore
+ create mode 100644 tests/libgodot/project/.godot/editor/filesystem_cache10
+ create mode 100644 tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
+ create mode 100644 tests/libgodot/project/.godot/editor/project_metadata.cfg
+ create mode 100644 tests/libgodot/project/.godot/global_script_class_cache.cfg
+ create mode 100644 tests/libgodot/project/main.tscn
+ create mode 100644 tests/libgodot/project/project.godot
+
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index 3d7a12d6e8..a02d9d4a3b 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -107,7 +107,7 @@ repos:
+         language: python
+         entry: python tests/python_build/validate_libgodot_sources.py
+         pass_filenames: false
+-        files: ^(servers/rendering/SCsub|drivers/apple_embedded/SCsub|platform/ios/SCsub|tests/python_build/validate_libgodot_sources\.py)$
++        files: ^(servers/rendering/SCsub|drivers/gl_context/SCsub|drivers/apple_embedded/SCsub|platform/ios/SCsub|tests/python_build/validate_libgodot_sources\.py)$
+ 
+       - id: validate-xml
+         name: validate-xml
+diff --git a/core/io/libgodot_logger.cpp b/core/io/libgodot_logger.cpp
+index 18eb67d082..60629a80f7 100644
+--- a/core/io/libgodot_logger.cpp
++++ b/core/io/libgodot_logger.cpp
+@@ -32,7 +32,7 @@
+ 
+ #include "libgodot_logger.h"
+ 
+-#include <thirdparty/zlib/gzguts.h>
++#include <cstdio>
+ 
+ void LibGodotLogger::log_error(const char *p_function, const char *p_file, int p_line, const char *p_code, const char *p_rationale, bool p_editor_notify, ErrorType p_type, const Vector<Ref<ScriptBacktrace>> &p_script_backtraces) {
+ 	if (!should_log(true)) {
+diff --git a/core/register_core_types.cpp b/core/register_core_types.cpp
+index 26bc8a42af..9a8c15a8c6 100644
+--- a/core/register_core_types.cpp
++++ b/core/register_core_types.cpp
+@@ -413,6 +413,7 @@ void unregister_core_extensions() {
+ 
+ 	if (_is_core_extensions_registered) {
+ 		gdextension_manager->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_CORE);
++		_is_core_extensions_registered = false;
+ 	}
+ 	GDExtension::finalize_gdextensions();
+ 
+diff --git a/doc/classes/RenderingServer.xml b/doc/classes/RenderingServer.xml
+index 5f8cb39c72..9c68378a72 100644
+--- a/doc/classes/RenderingServer.xml
++++ b/doc/classes/RenderingServer.xml
+@@ -3582,7 +3582,8 @@
+ 			<param index="0" name="image" type="Image" />
+ 			<param index="1" name="color" type="Color" />
+ 			<param index="2" name="scale" type="bool" />
+-			<param index="3" name="use_filter" type="bool" default="true" />
++			<param index="3" name="screen" type="int" default="0" />
++			<param index="4" name="use_filter" type="bool" default="true" />
+ 			<description>
+ 				Sets a boot image. The [param color] defines the background color. The value of [param scale] indicates if the image will be scaled to fit the screen size. If [param use_filter] is [code]true[/code], the image will be scaled with linear interpolation. If [param use_filter] is [code]false[/code], the image will be scaled with nearest-neighbor interpolation.
+ 			</description>
+@@ -3592,7 +3593,8 @@
+ 			<param index="0" name="image" type="Image" />
+ 			<param index="1" name="color" type="Color" />
+ 			<param index="2" name="stretch_mode" type="int" enum="RenderingServer.SplashStretchMode" />
+-			<param index="3" name="use_filter" type="bool" default="true" />
++			<param index="3" name="screen" type="int" default="0" />
++			<param index="4" name="use_filter" type="bool" default="true" />
+ 			<description>
+ 				Sets a boot image. The [param color] defines the background color. The value of [param stretch_mode] indicates how the image will be stretched (see [enum SplashStretchMode] for possible values). If [param use_filter] is [code]true[/code], the image will be scaled with linear interpolation. If [param use_filter] is [code]false[/code], the image will be scaled with nearest-neighbor interpolation.
+ 			</description>
+diff --git a/drivers/apple/rendering_context_driver_vulkan_apple.h b/drivers/apple/rendering_context_driver_vulkan_apple.h
+index 97341d6f18..0a410e018c 100644
+--- a/drivers/apple/rendering_context_driver_vulkan_apple.h
++++ b/drivers/apple/rendering_context_driver_vulkan_apple.h
+@@ -41,6 +41,7 @@ private:
+ 	virtual const char *_get_platform_surface_extension() const override final;
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	virtual SurfaceID surface_create(Ref<RenderingNativeSurface> p_native_surface) override final;
+ 
+ public:
+diff --git a/drivers/gl_context/SCsub b/drivers/gl_context/SCsub
+index cc81f2c5d7..8a590cd8a8 100644
+--- a/drivers/gl_context/SCsub
++++ b/drivers/gl_context/SCsub
+@@ -3,19 +3,15 @@ from misc.utility.scons_hints import *
+ 
+ Import("env")
+ 
+-if env["platform"] in ["macos", "windows", "linuxbsd", "android"] or env["angle_libs"] != "":
++if env["platform"] in ["macos", "windows", "linuxbsd", "android"] or env.get("angle_libs", "") != "":
+     # Thirdparty source files
+     thirdparty_dir = "#thirdparty/glad/"
+     thirdparty_sources = ["gl.c", "egl.c"]
+ 
+-    #    if not env.get("angle_libs"):
+-    #        thirdparty_sources += ["egl.c"]
+-
+     env.Prepend(CPPPATH=[thirdparty_dir])
+ 
+     env.Append(CPPDEFINES=["GLAD_ENABLED"])
+     if env["platform"] == "linuxbsd":
+-        thirdparty_sources += ["egl.c"]
+         env.Append(CPPDEFINES=["EGL_ENABLED", "GLAD_GLES2"])
+     else:
+         if env["angle"]:
+diff --git a/drivers/gles3/storage/config.h b/drivers/gles3/storage/config.h
+index c8d21763b5..1e6cbd4979 100644
+--- a/drivers/gles3/storage/config.h
++++ b/drivers/gles3/storage/config.h
+@@ -116,6 +116,10 @@ public:
+ 	PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC eglFramebufferTextureMultisampleMultiviewOVR = nullptr;
+ 	PFNEGLIMAGETARGETTEXTURE2DOESPROC eglEGLImageTargetTexture2DOES = nullptr;
+ 
++// Android resolves these extensions per Config, including when GLAD supplies
++// aliases for the same entry points. Keep the Android dispatch path authoritative.
++#undef glFramebufferTextureMultiviewOVR
++#undef glTexStorage3DMultisample
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #define glTexStorage3DMultisample GLES3::Config::get_singleton()->eglTexStorage3DMultisample
+ #define glFramebufferTexture2DMultisampleEXT GLES3::Config::get_singleton()->eglFramebufferTexture2DMultisampleEXT
+diff --git a/drivers/metal/rendering_context_driver_metal.h b/drivers/metal/rendering_context_driver_metal.h
+index 5b4f6b76c1..13dc4c8f3e 100644
+--- a/drivers/metal/rendering_context_driver_metal.h
++++ b/drivers/metal/rendering_context_driver_metal.h
+@@ -56,6 +56,7 @@ public:
+ 	bool device_supports_present(uint32_t p_device_index, SurfaceID p_surface) const final override { return true; }
+ 	RenderingDeviceDriver *driver_create() final override;
+ 	void driver_free(RenderingDeviceDriver *p_driver) final override;
++	using RenderingContextDriver::surface_create;
+ 	SurfaceID surface_create(Ref<RenderingNativeSurface> p_native_surface) final override;
+ 	void surface_set_size(SurfaceID p_surface, uint32_t p_width, uint32_t p_height) final override;
+ 	void surface_set_vsync_mode(SurfaceID p_surface, DisplayServerEnums::VSyncMode p_vsync_mode) final override;
+diff --git a/drivers/vulkan/rendering_context_driver_vulkan.cpp b/drivers/vulkan/rendering_context_driver_vulkan.cpp
+index f9c45aac35..3ed40b99a5 100644
+--- a/drivers/vulkan/rendering_context_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_context_driver_vulkan.cpp
+@@ -958,7 +958,7 @@ void RenderingContextDriverVulkan::driver_free(RenderingDeviceDriver *p_driver)
+ 
+ RenderingContextDriver::SurfaceID RenderingContextDriverVulkan::surface_create(Ref<RenderingNativeSurface> p_native_surface) {
+ 	Ref<RenderingNativeSurfaceVulkan> vulkan_native_surface = Object::cast_to<RenderingNativeSurfaceVulkan>(*p_native_surface);
+-	ERR_FAIL_COND_V(vulkan_native_surface == nullptr, SurfaceID());
++	ERR_FAIL_COND_V(vulkan_native_surface.is_null(), SurfaceID());
+ 
+ 	Surface *surface = memnew(Surface);
+ 	surface->vk_surface = vulkan_native_surface->get_vulkan_surface();
+diff --git a/drivers/vulkan/rendering_context_driver_vulkan.h b/drivers/vulkan/rendering_context_driver_vulkan.h
+index ddb22827ec..4854f434c2 100644
+--- a/drivers/vulkan/rendering_context_driver_vulkan.h
++++ b/drivers/vulkan/rendering_context_driver_vulkan.h
+@@ -45,6 +45,7 @@
+ 
+ class RenderingContextDriverVulkan : public RenderingContextDriver {
+ public:
++	using RenderingContextDriver::surface_create;
+ 	struct Functions {
+ 		// Physical device.
+ 		PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2 = nullptr;
+diff --git a/drivers/vulkan/rendering_native_surface_vulkan.cpp b/drivers/vulkan/rendering_native_surface_vulkan.cpp
+index ddde7b470f..e55ea2b296 100644
+--- a/drivers/vulkan/rendering_native_surface_vulkan.cpp
++++ b/drivers/vulkan/rendering_native_surface_vulkan.cpp
+@@ -36,10 +36,10 @@ void RenderingNativeSurfaceVulkan::_bind_methods() {
+ 	ClassDB::bind_static_method("RenderingNativeSurfaceVulkan", D_METHOD("create", "vulkan_surface"), &RenderingNativeSurfaceVulkan::create_api);
+ }
+ 
+-Ref<RenderingNativeSurfaceVulkan> RenderingNativeSurfaceVulkan::create_api(GDExtensionPtr<const void> p_vulkan_surface) {
++Ref<RenderingNativeSurfaceVulkan> RenderingNativeSurfaceVulkan::create_api(uint64_t p_vulkan_surface) {
+ 	Ref<RenderingNativeSurfaceVulkan> result = nullptr;
+ #ifdef VULKAN_ENABLED
+-	result = RenderingNativeSurfaceVulkan::create((VkSurfaceKHR)p_vulkan_surface.operator const void *());
++	result = RenderingNativeSurfaceVulkan::create((VkSurfaceKHR)p_vulkan_surface);
+ #endif
+ 	return result;
+ }
+diff --git a/drivers/vulkan/rendering_native_surface_vulkan.h b/drivers/vulkan/rendering_native_surface_vulkan.h
+index 35853d75e1..8fee5b0895 100644
+--- a/drivers/vulkan/rendering_native_surface_vulkan.h
++++ b/drivers/vulkan/rendering_native_surface_vulkan.h
+@@ -47,7 +47,7 @@ class RenderingNativeSurfaceVulkan : public RenderingNativeSurface {
+ #endif
+ 
+ public:
+-	static Ref<RenderingNativeSurfaceVulkan> create_api(GDExtensionPtr<const void> vulkan_surface);
++	static Ref<RenderingNativeSurfaceVulkan> create_api(uint64_t p_vulkan_surface);
+ 
+ #ifdef VULKAN_ENABLED
+ 	static Ref<RenderingNativeSurfaceVulkan> create(VkSurfaceKHR vulkan_surface);
+diff --git a/main/main.cpp b/main/main.cpp
+index 30ab6ef212..7789d5babd 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -202,6 +202,8 @@ static XRServer *xr_server = nullptr;
+ #endif // XR_DISABLED
+ // We error out if setup2() doesn't turn this true
+ static bool _start_success = false;
++// Library instances can be destroyed before setup2, or after a failed start.
++static ModuleInitializationLevel initialized_module_level = MODULE_INITIALIZATION_LEVEL_CORE;
+ 
+ // Drivers
+ 
+@@ -405,26 +407,36 @@ void initialize_physics() {
+ 
+ void finalize_physics() {
+ #ifndef PHYSICS_3D_DISABLED
+-	physics_server_3d->finish();
+-	memdelete(physics_server_3d);
++	if (physics_server_3d) {
++		physics_server_3d->finish();
++		memdelete(physics_server_3d);
++		physics_server_3d = nullptr;
++	}
+ #endif // PHYSICS_3D_DISABLED
+ 
+ #ifndef PHYSICS_2D_DISABLED
+-	physics_server_2d->finish();
+-	memdelete(physics_server_2d);
++	if (physics_server_2d) {
++		physics_server_2d->finish();
++		memdelete(physics_server_2d);
++		physics_server_2d = nullptr;
++	}
+ #endif // PHYSICS_2D_DISABLED
+ }
+ 
+ void finalize_display() {
+ 	if (rendering_server) {
+ 		rendering_server->finish();
++		memdelete(rendering_server);
++		rendering_server = nullptr;
++	}
++	if (display_server) {
++		memdelete(display_server);
++		display_server = nullptr;
++	}
++	if (accessibility_server) {
++		memdelete(accessibility_server);
++		accessibility_server = nullptr;
+ 	}
+-	memdelete(rendering_server);
+-	rendering_server = nullptr;
+-	memdelete(display_server);
+-	display_server = nullptr;
+-	memdelete(accessibility_server);
+-	accessibility_server = nullptr;
+ }
+ 
+ void initialize_theme_db() {
+@@ -764,6 +776,7 @@ Error Main::test_setup() {
+ 	engine = memnew(Engine);
+ 
+ 	register_core_types();
++	register_core_server_types();
+ 	register_core_driver_types();
+ 	register_core_platform_apis();
+ 
+@@ -853,7 +866,6 @@ Error Main::test_setup() {
+ 
+ 	ClassDB::set_current_api(ClassDB::API_CORE);
+ #endif
+-	register_core_platform_apis();
+ 	register_platform_apis();
+ 
+ 	// Theme needs modules to be initialized so that sub-resources can be loaded.
+@@ -939,11 +951,9 @@ void Main::test_cleanup() {
+ 	}
+ 
+ #ifndef NAVIGATION_2D_DISABLED
+-	NavigationServer2DManager::finalize_server();
+ 	NavigationServer2DManager::finalize_server_manager();
+ #endif // NAVIGATION_2D_DISABLED
+ #ifndef NAVIGATION_3D_DISABLED
+-	NavigationServer3DManager::finalize_server();
+ 	NavigationServer3DManager::finalize_server_manager();
+ #endif // NAVIGATION_3D_DISABLED
+ 
+@@ -1081,6 +1091,7 @@ int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
+ 
+ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_phase) {
+ 	GodotProfileZone("setup");
++	bool core_modules_initialized = false;
+ 	Thread::make_main_thread();
+ 	set_current_thread_safe_for_nodes(true);
+ 
+@@ -2325,6 +2336,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
+ 
+ 	register_early_core_singletons();
+ 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
++	core_modules_initialized = true;
+ 	register_core_extensions(); // core extensions must be registered after globals setup and before display
+ 
+ 	if (!editor) {
+@@ -3042,9 +3054,15 @@ error:
+ 	unregister_core_platform_apis();
+ 	unregister_core_driver_types();
+ 	unregister_core_extensions();
++	if (core_modules_initialized) {
++		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
++	}
++	AudioDriverManager::reset();
++	DisplayServer::reset();
+ 
+ 	if (engine) {
+ 		memdelete(engine);
++		engine = nullptr;
+ 	}
+ 
+ 	unregister_core_types();
+@@ -3288,6 +3306,7 @@ Error Main::setup2(bool p_show_boot_logo) {
+ 
+ 		initialize_modules(MODULE_INITIALIZATION_LEVEL_SERVERS);
+ 		GDExtensionManager::get_singleton()->initialize_extensions(GDExtension::INITIALIZATION_LEVEL_SERVERS);
++		initialized_module_level = MODULE_INITIALIZATION_LEVEL_SERVERS;
+ 
+ 		OS::get_singleton()->benchmark_end_measure("Servers", "Modules and Extensions");
+ 	}
+@@ -3857,6 +3876,7 @@ Error Main::setup2(bool p_show_boot_logo) {
+ 
+ 		initialize_modules(MODULE_INITIALIZATION_LEVEL_SCENE);
+ 		GDExtensionManager::get_singleton()->initialize_extensions(GDExtension::INITIALIZATION_LEVEL_SCENE);
++		initialized_module_level = MODULE_INITIALIZATION_LEVEL_SCENE;
+ 
+ 		OS::get_singleton()->benchmark_end_measure("Scene", "Modules and Extensions");
+ 
+@@ -3890,6 +3910,7 @@ Error Main::setup2(bool p_show_boot_logo) {
+ 
+ 		initialize_modules(MODULE_INITIALIZATION_LEVEL_EDITOR);
+ 		GDExtensionManager::get_singleton()->initialize_extensions(GDExtension::INITIALIZATION_LEVEL_EDITOR);
++		initialized_module_level = MODULE_INITIALIZATION_LEVEL_EDITOR;
+ 
+ 		OS::get_singleton()->benchmark_end_measure("Editor", "Modules and Extensions");
+ 	}
+@@ -5336,7 +5357,9 @@ void Main::cleanup(bool p_force) {
+ 
+ 	WorkerThreadPool::get_singleton()->exit_languages_threads();
+ 
+-	ScriptServer::finish_languages();
++	if (initialized_module_level >= MODULE_INITIALIZATION_LEVEL_SCENE) {
++		ScriptServer::finish_languages();
++	}
+ 
+ 	if (rendering_server) {
+ 		// Sync pending commands that may have been queued from a different thread during ScriptServer finalization
+@@ -5355,38 +5378,50 @@ void Main::cleanup(bool p_force) {
+ #endif // XR_DISABLED
+ 
+ #ifdef TOOLS_ENABLED
+-	GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_EDITOR);
+-	uninitialize_modules(MODULE_INITIALIZATION_LEVEL_EDITOR);
+-	unregister_editor_types();
++	if (initialized_module_level >= MODULE_INITIALIZATION_LEVEL_EDITOR) {
++		GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_EDITOR);
++		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_EDITOR);
++		unregister_editor_types();
++	}
+ 
+ #endif
+ 
+ 	ImageLoader::cleanup();
+ 
+-	GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_SCENE);
+-	uninitialize_modules(MODULE_INITIALIZATION_LEVEL_SCENE);
+-
+-	unregister_platform_apis();
++	if (initialized_module_level >= MODULE_INITIALIZATION_LEVEL_SCENE) {
++		GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_SCENE);
++		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_SCENE);
++		unregister_platform_apis();
++		unregister_driver_types();
++		unregister_scene_types();
++		finalize_theme_db();
++	}
+ 	unregister_core_platform_apis();
+-	unregister_driver_types();
+-	unregister_scene_types();
+-
+-	finalize_theme_db();
+ 
+ // Before deinitializing server extensions, finalize servers which may be loaded as extensions.
+ #ifndef NAVIGATION_2D_DISABLED
+-	NavigationServer2DManager::finalize_server();
+-	NavigationServer2DManager::finalize_server_manager();
++	if (NavigationServer2DManager::get_singleton()) {
++		if (NavigationServer2D::get_singleton()) {
++			NavigationServer2DManager::finalize_server();
++		}
++		NavigationServer2DManager::finalize_server_manager();
++	}
+ #endif // NAVIGATION_2D_DISABLED
+ #ifndef NAVIGATION_3D_DISABLED
+-	NavigationServer3DManager::finalize_server();
+-	NavigationServer3DManager::finalize_server_manager();
++	if (NavigationServer3DManager::get_singleton()) {
++		if (NavigationServer3D::get_singleton()) {
++			NavigationServer3DManager::finalize_server();
++		}
++		NavigationServer3DManager::finalize_server_manager();
++	}
+ #endif // NAVIGATION_3D_DISABLED
+ 	finalize_physics();
+ 
+-	GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_SERVERS);
+-	uninitialize_modules(MODULE_INITIALIZATION_LEVEL_SERVERS);
+-	unregister_server_types();
++	if (initialized_module_level >= MODULE_INITIALIZATION_LEVEL_SERVERS) {
++		GDExtensionManager::get_singleton()->deinitialize_extensions(GDExtension::INITIALIZATION_LEVEL_SERVERS);
++		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_SERVERS);
++		unregister_server_types();
++	}
+ 	unregister_core_server_types();
+ 
+ 	EngineDebugger::deinitialize();
+@@ -5400,12 +5435,14 @@ void Main::cleanup(bool p_force) {
+ 
+ 	if (audio_server) {
+ 		audio_server->finish();
++		memdelete(audio_server);
++		audio_server = nullptr;
+ 	}
+-	memdelete(audio_server);
+-	audio_server = nullptr;
+ 
+-	memdelete(camera_server);
+-	camera_server = nullptr;
++	if (camera_server) {
++		memdelete(camera_server);
++		camera_server = nullptr;
++	}
+ 
+ 	OS::get_singleton()->finalize();
+ 
+@@ -5479,6 +5516,27 @@ void Main::cleanup(bool p_force) {
+ 		engine = nullptr;
+ 	}
+ 
++	ResourceSaver::set_save_callback(nullptr);
++	ResourceLoader::set_load_callback(nullptr);
++#ifdef TOOLS_ENABLED
++	GDExtensionEditorPlugins::clear_extension_classes();
++	EditorPlugins::reset();
++#endif
++	MovieWriter::reset();
++	AudioDriverManager::reset();
++	DisplayServer::reset();
++	SceneTree::reset_idle_callbacks();
++	display_driver = String();
++	tablet_driver = String();
++	text_driver = String();
++	accessibility_driver_name = String();
++	locale = String();
++	log_file = String();
++#ifdef TOOLS_ENABLED
++	debug_server_uri = String();
++	validate_extension_api_file = String();
++	forwardable_cli_arguments.clear();
++#endif
+ 	unregister_core_types();
+ 
+ 	OS::get_singleton()->benchmark_end_measure("Shutdown", "Main::Cleanup");
+@@ -5512,6 +5570,13 @@ void Main::cleanup(bool p_force) {
+ 	xr_server = nullptr;
+ #endif // XR_DISABLED
+ 	_start_success = false;
++	initialized_module_level = MODULE_INITIALIZATION_LEVEL_CORE;
++#ifndef PHYSICS_3D_DISABLED
++	physics_server_3d_manager = nullptr;
++#endif
++#ifndef PHYSICS_2D_DISABLED
++	physics_server_2d_manager = nullptr;
++#endif
+ 
+ 	text_driver_idx = -1;
+ 	audio_driver_idx = -1;
+diff --git a/modules/navigation_2d/2d/godot_navigation_server_2d.cpp b/modules/navigation_2d/2d/godot_navigation_server_2d.cpp
+index 8ab4bfba20..230a3713ce 100644
+--- a/modules/navigation_2d/2d/godot_navigation_server_2d.cpp
++++ b/modules/navigation_2d/2d/godot_navigation_server_2d.cpp
+@@ -98,6 +98,7 @@ void GodotNavigationServer2D::sync() {
+ }
+ 
+ void GodotNavigationServer2D::finish() {
++	flush_queries();
+ #ifdef CLIPPER2_ENABLED
+ 	if (navmesh_generator_2d) {
+ 		navmesh_generator_2d->finish();
+diff --git a/platform/android/libgodot_android.cpp b/platform/android/libgodot_android.cpp
+index 35e2632147..60c25e3225 100644
+--- a/platform/android/libgodot_android.cpp
++++ b/platform/android/libgodot_android.cpp
+@@ -66,7 +66,7 @@ static void cleanup_android_session() {
+ 
+ extern LIBGODOT_API GDExtensionObjectPtr libgodot_create_godot_instance_android(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LogCallbackFunction p_log_func, LogCallbackData p_log_data, JNIEnv *env, jobject p_asset_manager, jobject p_net_utils, jobject p_directory_access_handler, jobject p_file_access_handler, jobject p_godot_io_wrapper) {
+ 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created.");
+-	ERR_FAIL_COND_V(!env || p_argc < 1 || !p_argv || !p_argv[0], nullptr);
++	ERR_FAIL_COND_V(!env || p_argc < 1 || !p_argv || !p_argv[0] || !p_init_func, nullptr);
+ 	ERR_FAIL_COND_V(!p_asset_manager || !p_net_utils || !p_directory_access_handler || !p_file_access_handler || !p_godot_io_wrapper, nullptr);
+ 
+ 	JavaVM *jvm = nullptr;
+@@ -101,7 +101,7 @@ extern LIBGODOT_API GDExtensionObjectPtr libgodot_create_godot_instance_android(
+ 	}
+ 
+ 	os = new OS_Android(nullptr, io_wrapper, false);
+-	if (p_log_func != nullptr && p_log_data != nullptr) {
++	if (p_log_func != nullptr) {
+ 		LibGodotLogger *logger = memnew(LibGodotLogger);
+ 		logger->set_callback_function(p_log_func, p_log_data);
+ 		os->add_logger(logger);
+diff --git a/platform/android/libgodot_android.h b/platform/android/libgodot_android.h
+index 0193a50fef..428e012a01 100644
+--- a/platform/android/libgodot_android.h
++++ b/platform/android/libgodot_android.h
+@@ -30,10 +30,6 @@
+ 
+ #pragma once
+ 
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+ #if __has_include("core/extension/libgodot.h")
+ #include "core/extension/libgodot.h"
+ #elif __has_include("libgodot.h")
+@@ -44,6 +40,10 @@ extern "C" {
+ 
+ #include <jni.h>
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
++
+ /**
+  * @name libgodot_create_godot_instance_android
+  * @since 4.4
+diff --git a/platform/android/platform_egl.h b/platform/android/platform_egl.h
+index 074e432ac2..d408bc46e2 100644
+--- a/platform/android/platform_egl.h
++++ b/platform/android/platform_egl.h
+@@ -31,6 +31,10 @@
+ #pragma once
+ 
+ // IWYU pragma: begin_exports.
++#ifdef GLAD_ENABLED
++#include <glad/egl.h>
++#else
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
++#endif
+ // IWYU pragma: end_exports.
+diff --git a/platform/android/rendering_context_driver_vulkan_android.h b/platform/android/rendering_context_driver_vulkan_android.h
+index e0ea89f737..9da6d9e3a4 100644
+--- a/platform/android/rendering_context_driver_vulkan_android.h
++++ b/platform/android/rendering_context_driver_vulkan_android.h
+@@ -39,6 +39,7 @@ private:
+ 	virtual const char *_get_platform_surface_extension() const override final;
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	SurfaceID surface_create(Ref<RenderingNativeSurface> p_native_surface) override final;
+ 	bool _use_validation_layers() const override final;
+ 
+diff --git a/platform/ios/libgodot_ios.mm b/platform/ios/libgodot_ios.mm
+index 62f71ff8d3..df7ddb5188 100644
+--- a/platform/ios/libgodot_ios.mm
++++ b/platform/ios/libgodot_ios.mm
+@@ -41,9 +41,10 @@ static GodotInstance *instance = nullptr;
+ 
+ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LogCallbackFunction p_log_func, LogCallbackData p_log_data) {
+ 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created.");
++	ERR_FAIL_COND_V(p_argc < 1 || !p_argv || !p_argv[0] || !p_init_func, nullptr);
+ 
+ 	os = new OS_IOS();
+-	if (p_log_func != nullptr && p_log_data != nullptr) {
++	if (p_log_func != nullptr) {
+ 		LibGodotLogger *logger = memnew(LibGodotLogger);
+ 		logger->set_callback_function(p_log_func, p_log_data);
+ 		os->add_logger(logger);
+@@ -74,7 +75,7 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[],
+ 
+ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
+ 	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
+-	if (instance == godot_instance) {
++	if (instance && instance == godot_instance) {
+ 		godot_instance->stop();
+ 		memdelete(godot_instance);
+ 		instance = nullptr;
+diff --git a/platform/linuxbsd/libgodot_linuxbsd.cpp b/platform/linuxbsd/libgodot_linuxbsd.cpp
+index 1dfd585d13..66d3dbf029 100644
+--- a/platform/linuxbsd/libgodot_linuxbsd.cpp
++++ b/platform/linuxbsd/libgodot_linuxbsd.cpp
+@@ -41,9 +41,10 @@ static GodotInstance *instance = nullptr;
+ 
+ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LogCallbackFunction p_log_func, LogCallbackData p_log_data) {
+ 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created.");
++	ERR_FAIL_COND_V(p_argc < 1 || !p_argv || !p_argv[0] || !p_init_func, nullptr);
+ 
+ 	os = new OS_LinuxBSD();
+-	if (p_log_func != nullptr && p_log_data != nullptr) {
++	if (p_log_func != nullptr) {
+ 		LibGodotLogger *logger = memnew(LibGodotLogger);
+ 		logger->set_callback_function(p_log_func, p_log_data);
+ 		os->add_logger(logger);
+@@ -71,7 +72,7 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[],
+ 
+ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
+ 	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
+-	if (instance == godot_instance) {
++	if (instance && instance == godot_instance) {
+ 		godot_instance->stop();
+ 		memdelete(godot_instance);
+ 		instance = nullptr;
+diff --git a/platform/linuxbsd/wayland/rendering_context_driver_vulkan_wayland.h b/platform/linuxbsd/wayland/rendering_context_driver_vulkan_wayland.h
+index 9b9e72e4ef..7121ed4dc3 100644
+--- a/platform/linuxbsd/wayland/rendering_context_driver_vulkan_wayland.h
++++ b/platform/linuxbsd/wayland/rendering_context_driver_vulkan_wayland.h
+@@ -42,6 +42,7 @@ private:
+ 	virtual bool is_colorspace_externally_managed() const override final { return true; }
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	SurfaceID surface_create(const void *p_platform_data) override final;
+ 
+ public:
+diff --git a/platform/linuxbsd/x11/gl_manager_x11_egl.h b/platform/linuxbsd/x11/gl_manager_x11_egl.h
+index 253709bed8..9660f6897b 100644
+--- a/platform/linuxbsd/x11/gl_manager_x11_egl.h
++++ b/platform/linuxbsd/x11/gl_manager_x11_egl.h
+@@ -44,7 +44,7 @@ private:
+ 	virtual Vector<EGLint> _get_platform_context_attribs() const override;
+ 
+ public:
+-	void window_resize(DisplayServerEnums::WindowID p_window_id, int p_width, int p_height) {}
++	void window_resize(DisplayServerEnums::WindowID p_window_id, int p_width, int p_height) override {}
+ 
+ 	GLManagerEGL_X11() {}
+ 	~GLManagerEGL_X11() {}
+diff --git a/platform/linuxbsd/x11/rendering_context_driver_vulkan_x11.h b/platform/linuxbsd/x11/rendering_context_driver_vulkan_x11.h
+index e9dfd96fe7..94b6de6854 100644
+--- a/platform/linuxbsd/x11/rendering_context_driver_vulkan_x11.h
++++ b/platform/linuxbsd/x11/rendering_context_driver_vulkan_x11.h
+@@ -41,6 +41,7 @@ private:
+ 	virtual const char *_get_platform_surface_extension() const override final;
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	SurfaceID surface_create(const void *p_platform_data) override final;
+ 
+ public:
+diff --git a/platform/macos/libgodot_macos.mm b/platform/macos/libgodot_macos.mm
+index 2bfbcc3c67..ae35d72ca2 100644
+--- a/platform/macos/libgodot_macos.mm
++++ b/platform/macos/libgodot_macos.mm
+@@ -44,10 +44,11 @@ static GodotInstance *instance = nullptr;
+ 
+ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LogCallbackFunction p_log_func, LogCallbackData p_log_data) {
+ 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created.");
++	ERR_FAIL_COND_V(p_argc < 1 || !p_argv || !p_argv[0] || !p_init_func, nullptr);
+ 
+ 	uint32_t remaining_args = p_argc - 1;
+ 	new OS_MacOS_NSApp(p_argv[0], remaining_args, remaining_args > 0 ? &p_argv[1] : nullptr);
+-	if (p_log_func != nullptr && p_log_data != nullptr) {
++	if (p_log_func != nullptr) {
+ 		LibGodotLogger *logger = memnew(LibGodotLogger);
+ 		logger->set_callback_function(p_log_func, p_log_data);
+ 		OS::get_singleton()->add_logger(logger);
+@@ -75,7 +76,7 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[],
+ 
+ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
+ 	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
+-	if (instance == godot_instance) {
++	if (instance && instance == godot_instance) {
+ 		godot_instance->stop();
+ 		memdelete(godot_instance);
+ 		instance = nullptr;
+diff --git a/platform/macos/rendering_context_driver_vulkan_macos.h b/platform/macos/rendering_context_driver_vulkan_macos.h
+index a91ae3537e..6dbe4503ae 100644
+--- a/platform/macos/rendering_context_driver_vulkan_macos.h
++++ b/platform/macos/rendering_context_driver_vulkan_macos.h
+@@ -41,6 +41,7 @@ private:
+ 	virtual const char *_get_platform_surface_extension() const override final;
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	SurfaceID surface_create(const void *p_platform_data) override final;
+ 
+ public:
+diff --git a/platform/windows/gl_manager_windows_angle.h b/platform/windows/gl_manager_windows_angle.h
+index 0e5f84a5a7..25f76cf0c9 100644
+--- a/platform/windows/gl_manager_windows_angle.h
++++ b/platform/windows/gl_manager_windows_angle.h
+@@ -46,7 +46,7 @@ private:
+ 	virtual Vector<EGLint> _get_platform_context_attribs() const override;
+ 
+ public:
+-	void window_resize(DisplayServerEnums::WindowID p_window_id, int p_width, int p_height);
++	void window_resize(DisplayServerEnums::WindowID p_window_id, int p_width, int p_height) override;
+ 
+ 	GLManagerANGLE_Windows() {}
+ 	~GLManagerANGLE_Windows() {}
+diff --git a/platform/windows/libgodot_windows.cpp b/platform/windows/libgodot_windows.cpp
+index 288c10edfb..1832360e76 100644
+--- a/platform/windows/libgodot_windows.cpp
++++ b/platform/windows/libgodot_windows.cpp
+@@ -44,9 +44,10 @@ static GodotInstance *instance = nullptr;
+ 
+ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LogCallbackFunction p_log_func, LogCallbackData p_log_data) {
+ 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created at a time.");
++	ERR_FAIL_COND_V(p_argc < 1 || !p_argv || !p_argv[0] || !p_init_func, nullptr);
+ 
+ 	OS_Windows *os = new OS_Windows(GetModuleHandle(nullptr));
+-	if (p_log_func != nullptr && p_log_data != nullptr) {
++	if (p_log_func != nullptr) {
+ 		LibGodotLogger *logger = memnew(LibGodotLogger);
+ 		logger->set_callback_function(p_log_func, p_log_data);
+ 		os->add_logger(logger);
+@@ -72,7 +73,7 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[],
+ 
+ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
+ 	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
+-	if (instance == godot_instance) {
++	if (instance && instance == godot_instance) {
+ 		godot_instance->stop();
+ 		memdelete(godot_instance);
+ 		instance = nullptr;
+diff --git a/platform/windows/rendering_context_driver_vulkan_windows.h b/platform/windows/rendering_context_driver_vulkan_windows.h
+index d9e384b476..c6beec67ec 100644
+--- a/platform/windows/rendering_context_driver_vulkan_windows.h
++++ b/platform/windows/rendering_context_driver_vulkan_windows.h
+@@ -41,6 +41,7 @@ private:
+ 	const char *_get_platform_surface_extension() const override final;
+ 
+ protected:
++	using RenderingContextDriverVulkan::surface_create;
+ 	SurfaceID surface_create(const void *p_platform_data) override final;
+ 
+ public:
+diff --git a/scene/2d/physics/static_body_2d.h b/scene/2d/physics/static_body_2d.h
+index 19729fc139..a418a5edfa 100644
+--- a/scene/2d/physics/static_body_2d.h
++++ b/scene/2d/physics/static_body_2d.h
+@@ -63,13 +63,13 @@ public:
+ 
+ 	StaticBody2D(PhysicsServer2D::BodyMode p_mode = PhysicsServer2D::BODY_MODE_STATIC);
+ 
++#ifndef NAVIGATION_2D_DISABLED
+ private:
+-	static Callable _navmesh_source_geometry_parsing_callback;
+-	static RID _navmesh_source_geometry_parser;
++	static RID navmesh_source_geometry_parser;
+ 
+-#ifndef NAVIGATION_2D_DISABLED
+ public:
+ 	static void navmesh_parse_init();
++	static void navmesh_parse_finish();
+ 	static void navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node);
+ #endif // NAVIGATION_2D_DISABLED
+ 
+diff --git a/scene/2d/polygon_2d.cpp b/scene/2d/polygon_2d.cpp
+index aabe571265..d31e37b315 100644
+--- a/scene/2d/polygon_2d.cpp
++++ b/scene/2d/polygon_2d.cpp
+@@ -42,8 +42,7 @@
+ #include "scene/resources/2d/navigation_polygon.h"
+ #include "servers/navigation_2d/navigation_server_2d.h"
+ 
+-Callable Polygon2D::_navmesh_source_geometry_parsing_callback;
+-RID Polygon2D::_navmesh_source_geometry_parser;
++RID Polygon2D::navmesh_source_geometry_parser;
+ #endif // NAVIGATION_2D_DISABLED
+ 
+ #ifdef TOOLS_ENABLED
+@@ -641,13 +640,19 @@ NodePath Polygon2D::get_skeleton() const {
+ #ifndef NAVIGATION_2D_DISABLED
+ void Polygon2D::navmesh_parse_init() {
+ 	ERR_FAIL_NULL(NavigationServer2D::get_singleton());
+-	if (!_navmesh_source_geometry_parser.is_valid()) {
+-		_navmesh_source_geometry_parsing_callback = callable_mp_static(&Polygon2D::navmesh_parse_source_geometry);
+-		_navmesh_source_geometry_parser = NavigationServer2D::get_singleton()->source_geometry_parser_create();
+-		NavigationServer2D::get_singleton()->source_geometry_parser_set_callback(_navmesh_source_geometry_parser, _navmesh_source_geometry_parsing_callback);
++	if (!navmesh_source_geometry_parser.is_valid()) {
++		navmesh_source_geometry_parser = NavigationServer2D::get_singleton()->source_geometry_parser_create();
++		NavigationServer2D::get_singleton()->source_geometry_parser_set_callback(navmesh_source_geometry_parser, callable_mp_static(&Polygon2D::navmesh_parse_source_geometry));
+ 	}
+ }
+ 
++void Polygon2D::navmesh_parse_finish() {
++	if (navmesh_source_geometry_parser.is_valid() && NavigationServer2D::get_singleton()) {
++		NavigationServer2D::get_singleton()->free_rid(navmesh_source_geometry_parser);
++	}
++	navmesh_source_geometry_parser = RID();
++}
++
+ void Polygon2D::navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node) {
+ 	Polygon2D *polygon_2d = Object::cast_to<Polygon2D>(p_node);
+ 
+diff --git a/scene/2d/tile_map.cpp b/scene/2d/tile_map.cpp
+index 3f1716fead..2adec255da 100644
+--- a/scene/2d/tile_map.cpp
++++ b/scene/2d/tile_map.cpp
+@@ -1048,6 +1048,14 @@ void TileMap::navmesh_parse_init() {
+ 	}
+ }
+ 
++void TileMap::navmesh_parse_finish() {
++	if (_navmesh_source_geometry_parser.is_valid() && NavigationServer2D::get_singleton()) {
++		NavigationServer2D::get_singleton()->free_rid(_navmesh_source_geometry_parser);
++	}
++	_navmesh_source_geometry_parser = RID();
++	_navmesh_source_geometry_parsing_callback = Callable();
++}
++
+ void TileMap::navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node) {
+ 	TileMap *nb_tilemap = Object::cast_to<TileMap>(p_node);
+ 
+diff --git a/scene/2d/tile_map.h b/scene/2d/tile_map.h
+index d2331e25a2..9eef3d84f7 100644
+--- a/scene/2d/tile_map.h
++++ b/scene/2d/tile_map.h
+@@ -257,6 +257,7 @@ private:
+ #ifndef NAVIGATION_2D_DISABLED
+ public:
+ 	static void navmesh_parse_init();
++	static void navmesh_parse_finish();
+ 	static void navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node);
+ #endif // NAVIGATION_2D_DISABLED
+ 
+diff --git a/scene/2d/tile_map_layer.cpp b/scene/2d/tile_map_layer.cpp
+index 86e8aa1ace..84b2f92dac 100644
+--- a/scene/2d/tile_map_layer.cpp
++++ b/scene/2d/tile_map_layer.cpp
+@@ -3515,6 +3515,14 @@ void TileMapLayer::navmesh_parse_init() {
+ 	}
+ }
+ 
++void TileMapLayer::navmesh_parse_finish() {
++	if (_navmesh_source_geometry_parser.is_valid() && NavigationServer2D::get_singleton()) {
++		NavigationServer2D::get_singleton()->free_rid(_navmesh_source_geometry_parser);
++	}
++	_navmesh_source_geometry_parser = RID();
++	_navmesh_source_geometry_parsing_callback = Callable();
++}
++
+ void TileMapLayer::navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node) {
+ 	TileMapLayer *tile_map_layer = Object::cast_to<TileMapLayer>(p_node);
+ 
+diff --git a/scene/2d/tile_map_layer.h b/scene/2d/tile_map_layer.h
+index 375d1d0bb4..25c938695e 100644
+--- a/scene/2d/tile_map_layer.h
++++ b/scene/2d/tile_map_layer.h
+@@ -651,6 +651,7 @@ private:
+ public:
+ #ifndef NAVIGATION_2D_DISABLED
+ 	static void navmesh_parse_init();
++	static void navmesh_parse_finish();
+ 	static void navmesh_parse_source_geometry(const Ref<NavigationPolygon> &p_navigation_mesh, Ref<NavigationMeshSourceGeometryData2D> p_source_geometry_data, Node *p_node);
+ #endif // NAVIGATION_2D_DISABLED
+ 
+diff --git a/scene/main/window.cpp b/scene/main/window.cpp
+index 95235b82ce..af5dd95b40 100644
+--- a/scene/main/window.cpp
++++ b/scene/main/window.cpp
+@@ -695,7 +695,7 @@ bool Window::is_in_edited_scene_root() const {
+ 
+ void Window::_make_window() {
+ 	ERR_FAIL_COND(window_id != DisplayServerEnums::INVALID_WINDOW_ID);
+-	if (native_surface != nullptr) {
++	if (native_surface.is_valid()) {
+ 		window_id = DisplayServer::get_singleton()->create_native_window(native_surface);
+ 		ERR_FAIL_COND(window_id == DisplayServerEnums::INVALID_WINDOW_ID);
+ 
+@@ -1549,7 +1549,7 @@ Viewport *Window::get_embedder() const {
+ 		return nullptr;
+ 	}
+ 
+-	if (native_surface != nullptr) {
++	if (native_surface.is_valid()) {
+ 		return nullptr;
+ 	}
+ 
+diff --git a/scene/register_scene_types.cpp b/scene/register_scene_types.cpp
+index 4b242b3c31..7c5badaea1 100644
+--- a/scene/register_scene_types.cpp
++++ b/scene/register_scene_types.cpp
+@@ -36,6 +36,12 @@
+ #include "core/io/resource_saver.h"
+ #include "core/object/class_db.h"
+ #include "core/os/os.h"
++#ifndef NAVIGATION_2D_DISABLED
++#include "servers/navigation_2d/navigation_server_2d.h"
++#endif
++#ifndef NAVIGATION_3D_DISABLED
++#include "servers/navigation_3d/navigation_server_3d.h"
++#endif
+ #include "scene/animation/animation_blend_space_1d.h"
+ #include "scene/animation/animation_blend_space_2d.h"
+ #include "scene/animation/animation_blend_tree.h"
+@@ -1055,29 +1061,9 @@ void register_scene_types() {
+ 
+ 	OS::get_singleton()->yield(); // may take time to init
+ 
+-	// 2D nodes that support navmesh baking need to server register their source geometry parsers.
+-	MeshInstance2D::navmesh_parse_init();
+-	MultiMeshInstance2D::navmesh_parse_init();
+-	NavigationObstacle2D::navmesh_parse_init();
+-	Polygon2D::navmesh_parse_init();
+-#ifndef DISABLE_DEPRECATED
+-	TileMap::navmesh_parse_init();
+-#endif
+-	TileMapLayer::navmesh_parse_init();
+-#ifndef PHYSICS_2D_DISABLED
+-	StaticBody2D::navmesh_parse_init();
+-#endif // PHYSICS_2D_DISABLED
+ #endif // NAVIGATION_2D_DISABLED
+ 
+-#ifndef NAVIGATION_3D_DISABLED
+-	// 3D nodes that support navmesh baking need to server register their source geometry parsers.
+-	MeshInstance3D::navmesh_parse_init();
+-	MultiMeshInstance3D::navmesh_parse_init();
+-	NavigationObstacle3D::navmesh_parse_init();
+-#ifndef PHYSICS_3D_DISABLED
+-	StaticBody3D::navmesh_parse_init();
+-#endif // PHYSICS_3D_DISABLED
+-#endif // NAVIGATION_3D_DISABLED
++	initialize_scene_navigation_parsers();
+ 
+ #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
+ 	OS::get_singleton()->yield(); // may take time to init
+@@ -1317,16 +1303,44 @@ void register_scene_types() {
+ 	OS::get_singleton()->benchmark_end_measure("Scene", "Register Types");
+ }
+ 
+-void unregister_scene_types() {
+-	OS::get_singleton()->benchmark_begin_measure("Scene", "Unregister Types");
+-
+-	SceneDebugger::deinitialize();
++void initialize_scene_navigation_parsers() {
++#ifndef NAVIGATION_2D_DISABLED
++	if (NavigationServer2D::get_singleton()) {
++		MeshInstance2D::navmesh_parse_init();
++		MultiMeshInstance2D::navmesh_parse_init();
++		NavigationObstacle2D::navmesh_parse_init();
++		Polygon2D::navmesh_parse_init();
++#ifndef DISABLE_DEPRECATED
++		TileMap::navmesh_parse_init();
++#endif
++		TileMapLayer::navmesh_parse_init();
++#ifndef PHYSICS_2D_DISABLED
++		StaticBody2D::navmesh_parse_init();
++#endif
++	}
++#endif
++#ifndef NAVIGATION_3D_DISABLED
++	if (NavigationServer3D::get_singleton()) {
++		MeshInstance3D::navmesh_parse_init();
++		MultiMeshInstance3D::navmesh_parse_init();
++		NavigationObstacle3D::navmesh_parse_init();
++#ifndef PHYSICS_3D_DISABLED
++		StaticBody3D::navmesh_parse_init();
++#endif
++	}
++#endif
++}
+ 
++void finalize_scene_navigation_parsers() {
+ #ifndef NAVIGATION_2D_DISABLED
+ 	MeshInstance2D::navmesh_parse_finish();
+ 	MultiMeshInstance2D::navmesh_parse_finish();
+ 	NavigationObstacle2D::navmesh_parse_finish();
+ 	Polygon2D::navmesh_parse_finish();
++#ifndef DISABLE_DEPRECATED
++	TileMap::navmesh_parse_finish();
++#endif
++	TileMapLayer::navmesh_parse_finish();
+ #ifndef PHYSICS_2D_DISABLED
+ 	StaticBody2D::navmesh_parse_finish();
+ #endif // PHYSICS_2D_DISABLED
+@@ -1340,6 +1354,13 @@ void unregister_scene_types() {
+ 	StaticBody3D::navmesh_parse_finish();
+ #endif // PHYSICS_3D_DISABLED
+ #endif // NAVIGATION_3D_DISABLED
++}
++
++void unregister_scene_types() {
++	OS::get_singleton()->benchmark_begin_measure("Scene", "Unregister Types");
++
++	SceneDebugger::deinitialize();
++	finalize_scene_navigation_parsers();
+ 
+ 	if constexpr (GD_IS_CLASS_ENABLED(TextureLayered)) {
+ 		ResourceLoader::remove_resource_format_loader(resource_loader_texture_layered);
+diff --git a/scene/register_scene_types.h b/scene/register_scene_types.h
+index 84b30546af..df66036411 100644
+--- a/scene/register_scene_types.h
++++ b/scene/register_scene_types.h
+@@ -32,4 +32,6 @@
+ 
+ void register_scene_types();
+ void unregister_scene_types();
++void initialize_scene_navigation_parsers();
++void finalize_scene_navigation_parsers();
+ void register_scene_singletons();
+diff --git a/servers/audio/audio_driver_dummy.cpp b/servers/audio/audio_driver_dummy.cpp
+index 98d77c3477..7145cf6fc8 100644
+--- a/servers/audio/audio_driver_dummy.cpp
++++ b/servers/audio/audio_driver_dummy.cpp
+@@ -142,6 +142,7 @@ void AudioDriverDummy::finish() {
+ 
+ 	if (samples_in) {
+ 		memdelete_arr(samples_in);
++		samples_in = nullptr;
+ 	}
+ }
+ 
+diff --git a/servers/audio/audio_server.cpp b/servers/audio/audio_server.cpp
+index 98bb2cebd9..5b73b04120 100644
+--- a/servers/audio/audio_server.cpp
++++ b/servers/audio/audio_server.cpp
+@@ -224,6 +224,14 @@ int AudioDriverManager::get_driver_count() {
+ 	return driver_count;
+ }
+ 
++void AudioDriverManager::reset() {
++	for (AudioDriver *&driver : drivers) {
++		driver = nullptr;
++	}
++	drivers[0] = &dummy_driver;
++	driver_count = 1;
++}
++
+ void AudioDriverManager::initialize(int p_driver) {
+ 	GLOBAL_DEF_RST("audio/driver/enable_input", false);
+ 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "audio/driver/mix_rate", PROPERTY_HINT_RANGE, "11025,192000,1,or_greater,suffix:Hz"), DEFAULT_MIX_RATE);
+@@ -1654,6 +1662,7 @@ void AudioServer::finish() {
+ 	for (int i = 0; i < AudioDriverManager::get_driver_count(); i++) {
+ 		AudioDriverManager::get_driver(i)->finish();
+ 	}
++	AudioDriverManager::reset();
+ 
+ 	for (int i = 0; i < buses.size(); i++) {
+ 		memdelete(buses[i]);
+diff --git a/servers/audio/audio_server.h b/servers/audio/audio_server.h
+index efb0a58e1c..761f926d61 100644
+--- a/servers/audio/audio_server.h
++++ b/servers/audio/audio_server.h
+@@ -170,6 +170,7 @@ public:
+ 	static const int DEFAULT_MIX_RATE = 44100;
+ 
+ 	static void add_driver(AudioDriver *p_driver);
++	static void reset();
+ 	static void initialize(int p_driver);
+ 	static int get_driver_count();
+ 	static AudioDriver *get_driver(int p_driver);
+diff --git a/servers/display/display_server_embedded.cpp b/servers/display/display_server_embedded.cpp
+index d040997d7e..a58f7b8ea4 100644
+--- a/servers/display/display_server_embedded.cpp
++++ b/servers/display/display_server_embedded.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include "core/config/project_settings.h"
+ #include "core/io/file_access_pack.h"
++#include "core/object/callable_mp.h"
+ #include "core/os/os.h"
+ #include "servers/display/native_menu.h"
+ #include "servers/rendering/rendering_server.h"
+@@ -77,7 +78,8 @@ void DisplayServerEmbedded::_bind_methods() {
+ }
+ 
+ DisplayServerEmbedded::DisplayServerEmbedded(const String &p_rendering_driver, DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, uint32_t p_flags, const Vector2i *p_position, const Vector2i &p_resolution, int p_screen, DisplayServerEnums::Context p_context, Error &r_error) {
+-	ERR_FAIL_NULL_MSG(native_surface, "Native surface has not been set.");
++	r_error = ERR_UNAVAILABLE;
++	ERR_FAIL_COND_MSG(native_surface.is_null(), "Native surface has not been set.");
+ 
+ 	rendering_driver = p_rendering_driver;
+ 
+diff --git a/servers/navigation_2d/navigation_server_2d.cpp b/servers/navigation_2d/navigation_server_2d.cpp
+index e5d252eb03..db3defb37c 100644
+--- a/servers/navigation_2d/navigation_server_2d.cpp
++++ b/servers/navigation_2d/navigation_server_2d.cpp
+@@ -678,4 +678,5 @@ void NavigationServer2DManager::initialize_server_manager() {
+ void NavigationServer2DManager::finalize_server_manager() {
+ 	ERR_FAIL_NULL(singleton);
+ 	memdelete(singleton);
++	singleton = nullptr;
+ }
+diff --git a/servers/navigation_3d/navigation_server_3d.cpp b/servers/navigation_3d/navigation_server_3d.cpp
+index 3b4f8cd1b2..8b118eafdd 100644
+--- a/servers/navigation_3d/navigation_server_3d.cpp
++++ b/servers/navigation_3d/navigation_server_3d.cpp
+@@ -1161,4 +1161,5 @@ void NavigationServer3DManager::initialize_server_manager() {
+ void NavigationServer3DManager::finalize_server_manager() {
+ 	ERR_FAIL_NULL(singleton);
+ 	memdelete(singleton);
++	singleton = nullptr;
+ }
+diff --git a/servers/rendering/rendering_server.compat.inc b/servers/rendering/rendering_server.compat.inc
+index bbe5a7d9f6..abb2e66bac 100644
+--- a/servers/rendering/rendering_server.compat.inc
++++ b/servers/rendering/rendering_server.compat.inc
+@@ -70,7 +70,17 @@ void RenderingServer::_particles_request_process_time_bind_compat_109142(RID p_p
+ 	particles_request_process_time(p_particles, p_request_process_time, 0.0);
+ }
+ 
++void RenderingServer::_set_boot_image_compat_47(const Ref<Image> &p_image, const Color &p_color, bool p_scale, bool p_use_filter) {
++	set_boot_image(p_image, p_color, p_scale, DisplayServerEnums::MAIN_WINDOW_ID, p_use_filter);
++}
++
++void RenderingServer::_set_boot_image_with_stretch_compat_47(const Ref<Image> &p_image, const Color &p_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter) {
++	set_boot_image_with_stretch(p_image, p_color, p_stretch_mode, DisplayServerEnums::MAIN_WINDOW_ID, p_use_filter);
++}
++
+ void RenderingServer::_bind_compatibility_methods() {
++	ClassDB::bind_compatibility_method(D_METHOD("set_boot_image", "image", "color", "scale", "use_filter"), &RenderingServer::_set_boot_image_compat_47, DEFVAL(true));
++	ClassDB::bind_compatibility_method(D_METHOD("set_boot_image_with_stretch", "image", "color", "stretch_mode", "use_filter"), &RenderingServer::_set_boot_image_with_stretch_compat_47, DEFVAL(true));
+ 	ClassDB::bind_compatibility_method(D_METHOD("multimesh_allocate_data", "multimesh", "instances", "transform_format", "color_format", "custom_data_format"), &RenderingServer::_multimesh_allocate_data_bind_compat_99455, DEFVAL(false), DEFVAL(false));
+ 	ClassDB::bind_compatibility_method(D_METHOD("environment_set_fog", "env", "enable", "light_color", "light_energy", "sun_scatter", "density", "height", "height_density", "aerial_perspective", "sky_affect"), &RenderingServer::_environment_set_fog_bind_compat_84792);
+ 	ClassDB::bind_compatibility_method(D_METHOD("canvas_item_add_multiline", "item", "points", "colors", "width"), &RenderingServer::_canvas_item_add_multiline_bind_compat_84523, DEFVAL(-1.0));
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index 545a8bebaf..97f1d3c2bf 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -3523,9 +3523,9 @@ void RenderingServer::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("get_test_texture"), &RenderingServer::get_test_texture);
+ 	ClassDB::bind_method(D_METHOD("get_white_texture"), &RenderingServer::get_white_texture);
+ 
+-	ClassDB::bind_method(D_METHOD("set_boot_image_with_stretch", "image", "color", "stretch_mode", "screen", "use_filter"), &RenderingServer::set_boot_image_with_stretch, DEFVAL(true));
++	ClassDB::bind_method(D_METHOD("set_boot_image_with_stretch", "image", "color", "stretch_mode", "screen", "use_filter"), &RenderingServer::set_boot_image_with_stretch, DEFVAL(DisplayServerEnums::MAIN_WINDOW_ID), DEFVAL(true));
+ #ifndef DISABLE_DEPRECATED
+-	ClassDB::bind_method(D_METHOD("set_boot_image", "image", "color", "scale", "screen", "use_filter"), &RenderingServer::set_boot_image, DEFVAL(true));
++	ClassDB::bind_method(D_METHOD("set_boot_image", "image", "color", "scale", "screen", "use_filter"), &RenderingServer::set_boot_image, DEFVAL(DisplayServerEnums::MAIN_WINDOW_ID), DEFVAL(true));
+ #endif
+ 	ClassDB::bind_method(D_METHOD("get_default_clear_color"), &RenderingServer::get_default_clear_color);
+ 	ClassDB::bind_method(D_METHOD("set_default_clear_color", "color"), &RenderingServer::set_default_clear_color);
+diff --git a/servers/rendering/rendering_server.h b/servers/rendering/rendering_server.h
+index 0ab2e86e63..0f5ac6e896 100644
+--- a/servers/rendering/rendering_server.h
++++ b/servers/rendering/rendering_server.h
+@@ -89,6 +89,8 @@ protected:
+ 	static void _bind_methods();
+ 
+ #ifndef DISABLE_DEPRECATED
++	void _set_boot_image_compat_47(const Ref<Image> &p_image, const Color &p_color, bool p_scale, bool p_use_filter);
++	void _set_boot_image_with_stretch_compat_47(const Ref<Image> &p_image, const Color &p_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter);
+ 	void _environment_set_fog_bind_compat_84792(RID p_env, bool p_enable, const Color &p_light_color, float p_light_energy, float p_sun_scatter, float p_density, float p_height, float p_height_density, float p_aerial_perspective, float p_sky_affect);
+ 	void _canvas_item_add_multiline_bind_compat_84523(RID p_item, const Vector<Point2> &p_points, const Vector<Color> &p_colors, float p_width = -1.0);
+ 	void _canvas_item_add_rect_bind_compat_84523(RID p_item, const Rect2 &p_rect, const Color &p_color);
+diff --git a/tests/core/io/test_tcp_server.cpp b/tests/core/io/test_tcp_server.cpp
+index aa530000a4..33d9ddfc62 100644
+--- a/tests/core/io/test_tcp_server.cpp
++++ b/tests/core/io/test_tcp_server.cpp
+@@ -203,12 +203,15 @@ TEST_CASE("[TCPServer] When stopped shouldn't accept new connections") {
+ 	CHECK_FALSE(server->is_connection_available());
+ 
+ 	wait_for_condition([&]() {
+-		return new_client->poll() != Error::OK || new_client->get_status() == StreamPeerTCP::STATUS_ERROR;
++		new_client->poll();
++		return new_client->get_status() == StreamPeerTCP::STATUS_ERROR || new_client->get_status() == StreamPeerTCP::STATUS_NONE;
+ 	});
+ 
+ 	CHECK_FALSE(server->is_connection_available());
+ 
+-	CHECK_EQ(new_client->get_status(), StreamPeerTCP::STATUS_ERROR);
++	// macOS may complete the close with FIN (STATUS_NONE) rather than an error.
++	// Both terminal states mean the stopped server did not accept a connection.
++	CHECK((new_client->get_status() == StreamPeerTCP::STATUS_ERROR || new_client->get_status() == StreamPeerTCP::STATUS_NONE));
+ 	new_client->disconnect_from_host();
+ 	CHECK_EQ(new_client->get_status(), StreamPeerTCP::STATUS_NONE);
+ }
+diff --git a/tests/libgodot/lifecycle_host.cc b/tests/libgodot/lifecycle_host.cc
+new file mode 100644
+index 0000000000..a979a88349
+--- /dev/null
++++ b/tests/libgodot/lifecycle_host.cc
+@@ -0,0 +1,164 @@
++/**************************************************************************/
++/*  lifecycle_host.cc                                                     */
++/**************************************************************************/
++/*                         This file is part of:                          */
++/*                             GODOT ENGINE                               */
++/*                        https://godotengine.org                         */
++/**************************************************************************/
++/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
++/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
++/*                                                                        */
++/* Permission is hereby granted, free of charge, to any person obtaining  */
++/* a copy of this software and associated documentation files (the        */
++/* "Software"), to deal in the Software without restriction, including    */
++/* without limitation the rights to use, copy, modify, merge, publish,    */
++/* distribute, sublicense, and/or sell copies of the Software, and to     */
++/* permit persons to whom the Software is furnished to do so, subject to  */
++/* the following conditions:                                              */
++/*                                                                        */
++/* The above copyright notice and this permission notice shall be         */
++/* included in all copies or substantial portions of the Software.        */
++/*                                                                        */
++/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
++/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
++/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
++/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
++/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
++/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
++/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
++/**************************************************************************/
++
++// Standalone macOS/POSIX host for the public LibGodot C ABI.
++// Build separately from the engine. The .cc suffix excludes this executable
++// from the engine's recursive .cpp unit-test discovery.
++#include "core/extension/libgodot.h"
++
++#include <dlfcn.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++static GDExtensionInterfaceGetProcAddress get_proc = nullptr;
++static unsigned int log_calls = 0;
++static unsigned int unexpected_errors = 0;
++static bool expecting_failure = false;
++
++static void check(bool p_condition, const char *p_message) {
++	if (!p_condition) {
++		fprintf(stderr, "FAIL: %s\n", p_message);
++		exit(1);
++	}
++}
++
++static void initialize_level(void *, GDExtensionInitializationLevel) {}
++static void deinitialize_level(void *, GDExtensionInitializationLevel) {}
++
++static GDExtensionBool initialize_host(GDExtensionInterfaceGetProcAddress p_get_proc, GDExtensionClassLibraryPtr, GDExtensionInitialization *r_init) {
++	get_proc = p_get_proc;
++	r_init->minimum_initialization_level = GDEXTENSION_INITIALIZATION_CORE;
++	r_init->userdata = nullptr;
++	r_init->initialize = initialize_level;
++	r_init->deinitialize = deinitialize_level;
++	return true;
++}
++
++static void log_message(LogCallbackData, const char *p_message, bool p_error) {
++	++log_calls;
++	if (p_error && strstr(p_message, "ERROR") && !(expecting_failure && strstr(p_message, "GDExtension initialization function"))) {
++		++unexpected_errors;
++	}
++	fputs(p_message, p_error ? stderr : stdout);
++}
++
++static GDExtensionBool reject_host(GDExtensionInterfaceGetProcAddress, GDExtensionClassLibraryPtr, GDExtensionInitialization *) {
++	return false;
++}
++
++static GDExtensionMethodBindPtr method(const char *p_name, GDExtensionInt p_hash, const char *p_class = "GodotInstance") {
++	auto new_name = reinterpret_cast<GDExtensionInterfaceStringNameNewWithUtf8Chars>(get_proc("string_name_new_with_utf8_chars"));
++	auto get_destructor = reinterpret_cast<GDExtensionInterfaceVariantGetPtrDestructor>(get_proc("variant_get_ptr_destructor"));
++	auto get_method = reinterpret_cast<GDExtensionInterfaceClassdbGetMethodBind>(get_proc("classdb_get_method_bind"));
++	check(new_name && get_destructor && get_method, "resolve public interfaces");
++	alignas(void *) unsigned char class_name[sizeof(void *)] = {};
++	alignas(void *) unsigned char method_name[sizeof(void *)] = {};
++	new_name(class_name, p_class);
++	new_name(method_name, p_name);
++	GDExtensionMethodBindPtr result = get_method(class_name, method_name, p_hash);
++	auto destroy_name = get_destructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME);
++	destroy_name(method_name);
++	destroy_name(class_name);
++	check(result, p_name);
++	return result;
++}
++
++int main(int p_argc, char **p_argv) {
++	check(p_argc == 3, "usage: libgodot_lifecycle <dylib> <project-directory>");
++	void *library = dlopen(p_argv[1], RTLD_NOW | RTLD_LOCAL);
++	if (!library) {
++		fprintf(stderr, "%s\n", dlerror());
++		return 1;
++	}
++	auto create = reinterpret_cast<decltype(&libgodot_create_godot_instance)>(dlsym(library, "libgodot_create_godot_instance"));
++	auto destroy = reinterpret_cast<decltype(&libgodot_destroy_godot_instance)>(dlsym(library, "libgodot_destroy_godot_instance"));
++	check(create && destroy, "resolve factory and destroy symbols");
++	char executable[] = "g1-lifecycle";
++	char headless[] = "--headless";
++	char path[] = "--path";
++	char *args[] = { executable, headless, path, p_argv[2] };
++	destroy(nullptr);
++	expecting_failure = true;
++	check(!create(0, nullptr, initialize_host, log_message, nullptr), "reject invalid arguments");
++	check(!create(4, args, nullptr, log_message, nullptr), "reject null initialization callback");
++	check(!create(4, args, reject_host, log_message, nullptr), "extension initialization failure");
++	expecting_failure = false;
++	puts("G1_FAILURE_CLEANUP_OK");
++	GDExtensionObjectPtr unstarted = create(4, args, initialize_host, log_message, nullptr);
++	check(unstarted, "create without start");
++	destroy(unstarted);
++	get_proc = nullptr;
++	puts("G1_UNSTARTED_CLEANUP_OK");
++	for (int cycle = 0; cycle < 3; ++cycle) {
++		GDExtensionObjectPtr instance = create(4, args, initialize_host, log_message, nullptr);
++		check(instance, "create instance");
++		auto ptrcall = reinterpret_cast<GDExtensionInterfaceObjectMethodBindPtrcall>(get_proc("object_method_bind_ptrcall"));
++		check(ptrcall, "resolve ptrcall");
++		auto start = method("start", 2240911060);
++		auto iteration = method("iteration", 2240911060);
++		auto is_started = method("is_started", 2240911060);
++		auto stop = method("stop", 3218959716);
++		GDExtensionBool result = false;
++		ptrcall(iteration, instance, nullptr, &result);
++		check(result, "iteration before start");
++		ptrcall(start, instance, nullptr, &result);
++		check(result, "start instance");
++		method("set_boot_image", 3759744527, "RenderingServer");
++		method("set_boot_image", 2244367877, "RenderingServer");
++		method("set_boot_image_with_stretch", 1104470771, "RenderingServer");
++		ptrcall(is_started, instance, nullptr, &result);
++		check(result, "started state");
++		ptrcall(iteration, instance, nullptr, &result);
++		if (cycle < 2) {
++			ptrcall(stop, instance, nullptr, nullptr);
++			ptrcall(stop, instance, nullptr, nullptr);
++			ptrcall(is_started, instance, nullptr, &result);
++			check(!result, "stopped state");
++		}
++		destroy(instance);
++		get_proc = nullptr;
++		printf("G1_LIFECYCLE_CYCLE_%d_OK\n", cycle + 1);
++	}
++	char missing_driver[] = "--rendering-driver";
++	char *invalid_args[] = { executable, missing_driver };
++	check(!create(2, invalid_args, initialize_host, log_message, nullptr), "reject incomplete engine arguments");
++	GDExtensionObjectPtr recovered = create(4, args, initialize_host, log_message, nullptr);
++	check(recovered, "create after argument failure");
++	destroy(recovered);
++	puts("G1_ARGUMENT_FAILURE_CLEANUP_OK");
++	destroy(nullptr);
++	check(log_calls > 0, "log callback accepts null user data");
++	check(unexpected_errors == 0, "no unexpected engine errors");
++	puts("G1_LIFECYCLE_OK");
++	// Keep the engine image loaded: unloading Objective-C classes is unsupported.
++	return 0;
++}
+diff --git a/tests/libgodot/project/.godot/.gdignore b/tests/libgodot/project/.godot/.gdignore
+new file mode 100644
+index 0000000000..8b13789179
+--- /dev/null
++++ b/tests/libgodot/project/.godot/.gdignore
+@@ -0,0 +1 @@
++
+diff --git a/tests/libgodot/project/.godot/editor/filesystem_cache10 b/tests/libgodot/project/.godot/editor/filesystem_cache10
+new file mode 100644
+index 0000000000..74367325c3
+--- /dev/null
++++ b/tests/libgodot/project/.godot/editor/filesystem_cache10
+@@ -0,0 +1,3 @@
++78098b89c88a74ebe8c20117b8754620
++::res://::1793921953
++main.tscn::PackedScene::-1::1793921614::0::1::::<><><>0<>0<><>::
+diff --git a/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg b/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
+new file mode 100644
+index 0000000000..9e8467b3fe
+--- /dev/null
++++ b/tests/libgodot/project/.godot/editor/main.tscn-folding-3070c538c03ee49b7677ff960a3f5195.cfg
+@@ -0,0 +1,6 @@
++[folding]
++
++node_unfolds=[]
++resource_unfolds=[]
++nodes_folded=[]
++animation_groups_folded=[]
+diff --git a/tests/libgodot/project/.godot/editor/project_metadata.cfg b/tests/libgodot/project/.godot/editor/project_metadata.cfg
+new file mode 100644
+index 0000000000..f066fb2d70
+--- /dev/null
++++ b/tests/libgodot/project/.godot/editor/project_metadata.cfg
+@@ -0,0 +1,11 @@
++[game_view]
++
++select_mode=0
++
++[editor_metadata]
++
++executable_path="/Users/preeternal/Projects/godot/bin/godot.macos.editor.arm64"
++
++[recent_files]
++
++scenes=["res://main.tscn"]
+diff --git a/tests/libgodot/project/.godot/global_script_class_cache.cfg b/tests/libgodot/project/.godot/global_script_class_cache.cfg
+new file mode 100644
+index 0000000000..32c239432e
+--- /dev/null
++++ b/tests/libgodot/project/.godot/global_script_class_cache.cfg
+@@ -0,0 +1 @@
++list=[]
+diff --git a/tests/libgodot/project/main.tscn b/tests/libgodot/project/main.tscn
+new file mode 100644
+index 0000000000..2d3d0ef2f5
+--- /dev/null
++++ b/tests/libgodot/project/main.tscn
+@@ -0,0 +1,3 @@
++[gd_scene format=3]
++
++[node name="LifecycleTest" type="Node"]
+diff --git a/tests/libgodot/project/project.godot b/tests/libgodot/project/project.godot
+new file mode 100644
+index 0000000000..ae0ed69abf
+--- /dev/null
++++ b/tests/libgodot/project/project.godot
+@@ -0,0 +1,5 @@
++config_version=5
++
++[application]
++config/name="LibGodot lifecycle test"
++run/main_scene="res://main.tscn"
+diff --git a/tests/python_build/validate_libgodot_sources.py b/tests/python_build/validate_libgodot_sources.py
+index a4f260b290..ff8fabbc77 100644
+--- a/tests/python_build/validate_libgodot_sources.py
++++ b/tests/python_build/validate_libgodot_sources.py
+@@ -9,18 +9,22 @@ ROOT = Path(__file__).resolve().parents[2]
+ 
+ 
+ class SourceEnvironment(dict[str, Any]):
+-    def __init__(self, directory, library_type, vulkan=True, metal=False, d3d12=False):
++    def __init__(self, directory, library_type, vulkan=True, metal=False, d3d12=False, platform="ios", angle_libs=None):
+         super().__init__(
+             library_type=library_type,
+             vulkan=vulkan,
+             metal=metal,
+             d3d12=d3d12,
++            platform=platform,
++            angle=False,
+             APPLE_PLATFORM="ios",
+             APPLE_SDK_PATH="unused",
+             LIBSUFFIX=".a",
+             LIBS=[],
+             generate_bundle=False,
+         )
++        if angle_libs is not None:
++            self["angle_libs"] = angle_libs
+         self.directory = directory
+         self.drivers_sources = []
+         self.servers_sources = []
+@@ -37,8 +41,15 @@ class SourceEnvironment(dict[str, Any]):
+     def Prepend(self, **kwargs):
+         pass
+ 
++    def disable_warnings(self):
++        pass
++
+     def add_source_files(self, target, files):
+-        paths = list(self.directory.glob(files)) if isinstance(files, str) else [self.directory / f for f in files]
++        paths = (
++            list(self.directory.glob(files))
++            if isinstance(files, str)
++            else [ROOT / f[1:] if f.startswith("#") else self.directory / f for f in files]
++        )
+         # A misspelled non-wildcard string must not silently disappear through Glob.
+         if isinstance(files, str) and "*" not in files:
+             assert paths, files
+@@ -95,6 +106,16 @@ def collect(script, library_type, **drivers):
+ 
+ 
+ class LibGodotSources(unittest.TestCase):
++    def test_gl_context_platform_options(self):
++        for platform in ("web", "macos", "windows", "linuxbsd", "android", "ios"):
++            with self.subTest(platform=platform):
++                env = collect("drivers/gl_context/SCsub", "executable", platform=platform)
++                self.assertNotIn("angle_libs", env)
++                self.assertEqual(len(env.sources), len(set(env.sources)))
++                self.assertEqual(any(p.name == "gl.c" for p in env.sources), platform not in ("web", "ios"))
++        env = collect("drivers/gl_context/SCsub", "static_library", platform="ios", angle_libs="unused")
++        self.assertIn(ROOT / "thirdparty/glad/gl.c", env.sources)
++
+     def test_rendering_sources(self):
+         # 4.7 builds the RD sources regardless of enabled backend drivers.
+         # Do not supply the 4.8-only rendering_device environment key.
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index c29ea9997f..042ef664a2 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -39,6 +39,7 @@
+ #include "core/string/translation_server.h"
+ #include "scene/main/scene_tree.h"
+ #include "scene/main/window.h"
++#include "scene/register_scene_types.h"
+ #include "scene/theme/theme_db.h"
+ #include "servers/audio/audio_server.h"
+ #include "servers/display/accessibility_server.h"
+@@ -219,12 +220,16 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 			ERR_PRINT_OFF;
+ #ifndef NAVIGATION_3D_DISABLED
+ 			navigation_server_3d = NavigationServer3DManager::get_singleton()->new_default_server();
++			navigation_server_3d->init();
+ #endif // NAVIGATION_3D_DISABLED
+ #ifndef NAVIGATION_2D_DISABLED
+ 			navigation_server_2d = NavigationServer2DManager::get_singleton()->new_default_server();
++			navigation_server_2d->init();
+ #endif // NAVIGATION_2D_DISABLED
+ 			ERR_PRINT_ON;
+ 
++			initialize_scene_navigation_parsers();
++
+ 			memnew(InputMap);
+ 			InputMap::get_singleton()->load_default();
+ 
+@@ -258,6 +263,7 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 		if (suite_name.contains("[Navigation3D]") && navigation_server_3d == nullptr) {
+ 			ERR_PRINT_OFF;
+ 			navigation_server_3d = NavigationServer3DManager::get_singleton()->new_default_server();
++			navigation_server_3d->init();
+ 			ERR_PRINT_ON;
+ 			return;
+ 		}
+@@ -267,6 +273,7 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 		if (suite_name.contains("[Navigation2D]") && navigation_server_2d == nullptr) {
+ 			ERR_PRINT_OFF;
+ 			navigation_server_2d = NavigationServer2DManager::get_singleton()->new_default_server();
++			navigation_server_2d->init();
+ 			ERR_PRINT_ON;
+ 			return;
+ 		}
+@@ -302,6 +309,8 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 
+ #ifndef NAVIGATION_3D_DISABLED
+ 		if (navigation_server_3d) {
++			finalize_scene_navigation_parsers();
++			navigation_server_3d->finish();
+ 			memdelete(navigation_server_3d);
+ 			navigation_server_3d = nullptr;
+ 		}
+@@ -309,6 +318,8 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 
+ #ifndef NAVIGATION_2D_DISABLED
+ 		if (navigation_server_2d) {
++			finalize_scene_navigation_parsers();
++			navigation_server_2d->finish();
+ 			memdelete(navigation_server_2d);
+ 			navigation_server_2d = nullptr;
+ 		}
+@@ -357,6 +368,17 @@ struct GodotTestCaseListener : public doctest::IReporter {
+ 	}
+ 
+ 	void test_run_start() override {
++		// Test fixtures replace the navigation servers created by Main::test_setup.
++		// Their parser RIDs must belong to each fixture's server, not the old one.
++		finalize_scene_navigation_parsers();
++#ifndef NAVIGATION_3D_DISABLED
++		NavigationServer3D::get_singleton()->physics_process(0);
++		NavigationServer3DManager::finalize_server();
++#endif
++#ifndef NAVIGATION_2D_DISABLED
++		NavigationServer2D::get_singleton()->physics_process(0);
++		NavigationServer2DManager::finalize_server();
++#endif
+ 		signal_watcher = memnew(SignalWatcher);
+ 	}
+ 
+-- 
+2.55.0
+
