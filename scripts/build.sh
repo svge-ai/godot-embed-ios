@@ -24,8 +24,8 @@ EDITOR=$(ls bin/godot.macos.editor.* | head -1)
 COMMON="target=template_release vulkan=no sdl=yes builtin_sdl=yes library_type=static_library swappy=no cache_path=$W/scons-cache"
 time scons -j$JOBS p=ios arch=arm64 $COMMON
 SIM="ios_simulator=yes metal=no"; [ "${SIM_METAL:-no}" = yes ] && SIM="ios_simulator=yes metal=yes"
-# SIM_RENDERER=angle: the simulator slice draws through ANGLE, which runs on Metal (upstream's own simulator route,
-# main.cpp: "iOS Simulator only works with OpenGL renderer due to missing required Vulkan / Metal features").
+# SIM_RENDERER=angle: the simulator slice draws through ANGLE, which runs on Metal (the fork's simulator route,
+# added in its patch 0001 to main.cpp and detect.py; official 4.7.2 has no iOS-simulator ANGLE route).
 if [ "${SIM_RENDERER:-}" = angle ]; then
   A="$W/angle-ios-sim"
   if [ ! -f "$A/libANGLE.ios.arm64.simulator.a" ]; then

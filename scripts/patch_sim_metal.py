@@ -3,10 +3,10 @@
 
 Why upstream turns Metal off there: MetalFX (Apple's upscaler, used by Godot's Metal renderer for its 'MetalFX spatial'
 and 'temporal' 3D scaling modes) does not exist in the iOS Simulator SDK, so a Metal build for the simulator does not
-compile. Upstream already guards part of the MetalFX code with !IOS_SIMULATOR (metal_fx.cpp, one include, the forward
-renderer) but not all of it, and switches Metal off in platform/ios/detect.py instead. This script:
+compile. The fork's patch 0001 already guards part of the MetalFX code with !IOS_SIMULATOR (metal_fx.cpp, one include, the
+forward renderer; official 4.7.2 has none of these guards), and upstream switches Metal off in platform/ios/detect.py. This script:
   1. removes that switch-off;
-  2. guards every remaining MetalFX block with the same !IOS_SIMULATOR condition upstream already uses;
+  2. guards every remaining MetalFX block with the same !IOS_SIMULATOR condition patch 0001 uses;
   3. reports MetalFX as unsupported in the simulator (the 3D scaling modes then fall back, as on any device without it).
 Run from the root of a Godot source tree, after the embedding patches."""
 import re, sys

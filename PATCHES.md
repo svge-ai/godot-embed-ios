@@ -24,21 +24,25 @@ godot-cpp does not compile against Godot's raw API dump on Apple platforms, beca
 
 **Not the default: it builds, then stops at run time.** It is kept as the record of why.
 
-**Why upstream turns Metal off in the simulator** (`platform/ios/detect.py`: "iOS Simulator does not support the Metal rendering driver"; `main/main.cpp`: "iOS Simulator only works with OpenGL renderer due to missing required Vulkan / Metal features"):
-1. **MetalFX (Apple's upscaler) is not in the simulator SDK.** The patch guards every MetalFX block with `!IOS_SIMULATOR`, as upstream already does in part, and reports MetalFX as unsupported.
+**Why upstream turns Metal off in the simulator.** Whose each piece is:
+- **Upstream (official 4.7.2, `ed1daf0bf`):** `platform/ios/detect.py` sets `metal` off for simulator builds with the warning "iOS Simulator does not support the Metal rendering driver"; `drivers/metal/rendering_device_driver_metal.cpp:2895` requires the Apple4 GPU family. Upstream gives no further reason.
+- **The fork (patch 0001, `a6d2735`), not upstream:** the `main/main.cpp` block that picks `opengl3_angle` for the simulator, with the comment "iOS Simulator only works with OpenGL renderer due to missing required Vulkan / Metal features"; `angle_libs` in `platform/ios/detect.py`; and the partial `!IOS_SIMULATOR` MetalFX guards (`metal_fx.cpp`, `render_forward_clustered.cpp`, `render_scene_buffers_rd.h`).
+
+What our build ran into, step by step:
+1. **MetalFX (Apple's upscaler) is not in the simulator SDK.** The patch guards every MetalFX block with `!IOS_SIMULATOR`, as the fork's patch 0001 already does in part (official 4.7.2 has no such guard), and reports MetalFX as unsupported.
 2. **metal-cpp names two constants the simulator's Metal lacks** (`MTLIOErrorDomain`, `MTLTensorDomain`). The stub object defines them; Godot uses neither.
 3. **The simulator's GPU reports Metal families Apple1 and Apple2 only; Godot's Metal renderers need Apple4.** The patch turns that check into a warning in simulator builds.
    - Godot then starts ("Metal 3.2 - Forward Mobile - Apple iOS simulator GPU (Apple2)").
    - Then Metal stops it: "Texture Cube Array is not supported on this device".
-   - **This is what upstream's switch-off protects against:** the simulator emulates an Apple2-class GPU, without the cube-array textures and other features Godot's Metal renderers need.
+   - **This is what we take upstream's switch-off to protect against** (upstream does not say; this is from our run): the simulator emulates an Apple2-class GPU, without the cube-array textures and other features Godot's Metal renderers need.
    - Making it run would mean changing the renderer (L to XL).
 
 ## 5. `SIM_RENDERER=angle`: the simulator drawing through ANGLE on Metal
 
 **Not working yet.** This is the recommended way to a Metal simulator path.
-- **The route:** upstream's own simulator route is the Compatibility renderer on ANGLE (`opengl3_angle`), with Godot's prebuilt ANGLE (`godotengine/godot-angle-static`, `ANGLE_VERSION`). ANGLE draws through Metal on the Mac's GPU.
+- **The route:** the fork's simulator route (patch 0001; official 4.7.2 has no iOS-simulator ANGLE route) is the Compatibility renderer on ANGLE (`opengl3_angle`), with Godot's prebuilt ANGLE (`godotengine/godot-angle-static`, `ANGLE_VERSION`). ANGLE draws through Metal on the Mac's GPU.
 - **What `build.sh` does today:** it fetches ANGLE and builds the simulator slice with `angle_libs`.
-- **Why it doesn't build:** upstream has no iOS `platform_egl.h` or EGL GL manager (macOS has both), and the embedding surface (patch set, `drivers/apple/rendering_native_surface_apple.mm`) is EAGL-only. The build fails at "'platform_egl.h' file not found" and an OpenGL ES 1 header clash.
+- **Why it doesn't build:** the fork added the switch without the EGL side: neither official 4.7.2 nor the fork has an iOS `platform_egl.h` or EGL GL manager (macOS has both), and the embedding surface (patch set, `drivers/apple/rendering_native_surface_apple.mm`) is EAGL-only. The build fails at "'platform_egl.h' file not found" and an OpenGL ES 1 header clash.
 - **To finish it** (estimate M, 1 to 2 days):
   - an iOS `platform_egl.h` (macOS's: 40 lines);
   - an iOS ANGLE GL manager on `drivers/egl` (macOS's: about 135 lines);
