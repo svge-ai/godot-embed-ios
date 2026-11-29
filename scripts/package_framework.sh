@@ -12,7 +12,14 @@ for slice in device simulator; do
   else SDK=iphonesimulator; T=arm64-apple-ios15.0-simulator; A="$W/src/bin/libgodot.ios.template_release.arm64.simulator.a"; fi
   D="$W/fw/$slice/libgodot.framework"; rm -rf "$W/fw/$slice"; mkdir -p "$D/Headers"
   LINK=""; for f in $FW; do [ $slice = simulator ] && [ $f = MetalFX ] && continue; LINK="$LINK -framework $f"; done # no MetalFX in the simulator SDK
-  time xcrun -sdk $SDK clang++ -dynamiclib -target $T -Wl,-all_load "$A" $LINK -lz \
+  STUBS=""
+  if [ $slice = simulator ] && nm "$A" 2>/dev/null | grep -q " U _MTLIOErrorDomain"; then # a Metal simulator slice (SIM_METAL)
+    xcrun -sdk $SDK clang -target $T -fobjc-arc -c "$ROOT/scripts/sim_metal_stubs.m" -o "$W/sim_metal_stubs.o"; STUBS="$W/sim_metal_stubs.o"
+  fi
+  if [ $slice = simulator ] && [ -f "$W/angle-ios-sim/libANGLE.ios.arm64.simulator.a" ] && nm "$A" 2>/dev/null | grep -q " U _eglGetDisplay"; then
+    STUBS="$STUBS $W/angle-ios-sim/libANGLE.ios.arm64.simulator.a $W/angle-ios-sim/libEGL.ios.arm64.simulator.a $W/angle-ios-sim/libGLES.ios.arm64.simulator.a"
+  fi
+  time xcrun -sdk $SDK clang++ -dynamiclib -target $T -Wl,-all_load "$A" $STUBS $LINK -lz \
     -Wl,-exported_symbols_list,"$W/exports.txt" -Wl,-dead_strip -install_name @rpath/libgodot.framework/libgodot -o "$D/libgodot"
   strip -x "$D/libgodot"
   cp "$W/src/core/extension/libgodot.h" "$W/src/core/extension/gdextension_interface.h" "$D/Headers/" 2>/dev/null || true

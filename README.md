@@ -40,7 +40,10 @@ Bump `GODOT_TAG` (and the patch source when its maintainer ports the patches, or
 
 - **The app runs with this build on the iOS 18.4 simulator** (a host app's engine spike).
 - **The device slice has not run on a phone.**
-- **Upstream Godot turns Metal off for the iOS Simulator** (`platform/ios/detect.py`), so the simulator slice draws with OpenGL ES (Apple's software renderer) whatever `SIM_METAL` says.
+- **The simulator slice draws with OpenGL ES in Apple's software renderer.** A Metal simulator path is required (Mase, 29 Nov 2026).
+  - Godot's own Metal renderer cannot run there: the simulator's GPU is Apple2-class, with no cube arrays.
+  - The ANGLE-on-Metal route is not finished.
+  - See [PATCHES.md](PATCHES.md) for both.
 
 ## CI
 

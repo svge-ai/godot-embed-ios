@@ -12,6 +12,9 @@ if [ "${SKIP_ENGINE:-no}" != yes ]; then
 # 1. official source at the pinned tag, with the embedding patches
 rm -rf "$W/src"; git clone -q --depth 1 --branch "$GODOT_TAG" https://github.com/godotengine/godot.git "$W/src"
 cd "$W/src"; git -c user.name=build -c user.email=build@localhost am -q "$ROOT"/patches/*.patch
+# SIM_METAL=yes: upstream forces Metal off for the iOS Simulator (platform/ios/detect.py). Remove that, to see whether
+# Godot's Metal driver builds and runs there (an experiment).
+if [ "${SIM_METAL:-no}" = yes ]; then python3 "$ROOT/scripts/patch_sim_metal.py"; fi
 # 2. host editor, only to dump the extension API and interface for godot-cpp
 # use_volk/angle/accesskit: no MoltenVK SDK, ANGLE or AccessKit is needed just to dump the API (as the reference build does)
 time scons -j$JOBS p=macos target=editor dev_build=no use_volk=yes angle=no accesskit=no "cache_path=$W/scons-cache"
@@ -21,6 +24,16 @@ EDITOR=$(ls bin/godot.macos.editor.* | head -1)
 COMMON="target=template_release vulkan=no sdl=yes builtin_sdl=yes library_type=static_library swappy=no cache_path=$W/scons-cache"
 time scons -j$JOBS p=ios arch=arm64 $COMMON
 SIM="ios_simulator=yes metal=no"; [ "${SIM_METAL:-no}" = yes ] && SIM="ios_simulator=yes metal=yes"
+# SIM_RENDERER=angle: the simulator slice draws through ANGLE, which runs on Metal (upstream's own simulator route,
+# main.cpp: "iOS Simulator only works with OpenGL renderer due to missing required Vulkan / Metal features").
+if [ "${SIM_RENDERER:-}" = angle ]; then
+  A="$W/angle-ios-sim"
+  if [ ! -f "$A/libANGLE.ios.arm64.simulator.a" ]; then
+    mkdir -p "$A"; curl -sSL -o "$A/a.zip" "https://github.com/godotengine/godot-angle-static/releases/download/$(echo "$ANGLE_VERSION" | sed 's|/|%2F|')/godot-angle-static-arm64-ios-sim-release.zip"
+    (cd "$A" && unzip -q -o a.zip && rm a.zip)
+  fi
+  SIM="ios_simulator=yes metal=no angle_libs=$A"
+fi
 time scons -j$JOBS p=ios arch=arm64 $COMMON $SIM
 ls -la bin/
 fi
