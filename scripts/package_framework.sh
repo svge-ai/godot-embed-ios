@@ -16,8 +16,10 @@ for slice in device simulator; do
   if [ $slice = simulator ] && nm "$A" 2>/dev/null | grep -q " U _MTLIOErrorDomain"; then # a Metal simulator slice (SIM_METAL)
     xcrun -sdk $SDK clang -target $T -fobjc-arc -c "$ROOT/scripts/sim_metal_stubs.m" -o "$W/sim_metal_stubs.o"; STUBS="$W/sim_metal_stubs.o"
   fi
-  if [ $slice = simulator ] && [ -f "$W/angle-ios-sim/libANGLE.ios.arm64.simulator.a" ] && nm "$A" 2>/dev/null | grep -q " U _eglGetDisplay"; then
-    STUBS="$STUBS $W/angle-ios-sim/libANGLE.ios.arm64.simulator.a $W/angle-ios-sim/libEGL.ios.arm64.simulator.a $W/angle-ios-sim/libGLES.ios.arm64.simulator.a"
+  # An ANGLE slice (RENDERER=angle): link godot-angle-static's static libraries into the framework.
+  if nm "$A" 2>/dev/null | grep -q " U _egl"; then
+    if [ $slice = simulator ]; then AD="$W/angle-ios-sim"; SUF=".simulator"; else AD="$W/angle-ios"; SUF=""; fi
+    STUBS="$STUBS $AD/libANGLE.ios.arm64$SUF.a $AD/libEGL.ios.arm64$SUF.a $AD/libGLES.ios.arm64$SUF.a"
   fi
   time xcrun -sdk $SDK clang++ -dynamiclib -target $T -Wl,-all_load "$A" $STUBS $LINK -lz \
     -Wl,-exported_symbols_list,"$W/exports.txt" -Wl,-dead_strip -install_name @rpath/libgodot.framework/libgodot -o "$D/libgodot"
