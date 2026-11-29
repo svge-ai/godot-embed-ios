@@ -61,4 +61,9 @@ edit("drivers/metal/rendering_device_driver_metal.cpp", lambda s: s.replace(
 edit("servers/rendering/renderer_rd/storage_rd/texture_storage.cpp", lambda s: s.replace(
     "\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE_ARRAY;\n",
     "#if defined(IOS_SIMULATOR)\n\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE; // No cube arrays on the simulator GPU\n#else\n\t\ttformat.texture_type = RD::TEXTURE_TYPE_CUBE_ARRAY;\n#endif\n"))
+# The simulator's command buffer (MTLSimCommandBuffer) has no presentDrawable:afterMinimumDuration: (an
+# unrecognized selector: the app dies on its first present). In simulator builds present without the pacing hint.
+edit("drivers/metal/rendering_context_driver_metal.cpp", lambda s: s.replace(
+    "\t\tif (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {\n\t\t\tp_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);",
+    "#if defined(IOS_SIMULATOR)\n\t\tif (false) { // No presentDrawable:afterMinimumDuration: in the simulator\n#else\n\t\tif (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {\n#endif\n\t\t\tp_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);", 1))
 print("patch_sim_metal: changed", len(changed), "files:", ", ".join(changed))
