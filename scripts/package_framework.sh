@@ -19,7 +19,8 @@ for slice in device simulator; do
   # An ANGLE slice (RENDERER=angle): link godot-angle-static's static libraries into the framework.
   if nm "$A" 2>/dev/null | grep -q " U _egl"; then
     if [ $slice = simulator ]; then AD="$W/angle-ios-sim"; SUF=".simulator"; else AD="$W/angle-ios"; SUF=""; fi
-    STUBS="$STUBS $AD/libANGLE.ios.arm64$SUF.a $AD/libEGL.ios.arm64$SUF.a $AD/libGLES.ios.arm64$SUF.a"
+    xcrun -sdk $SDK clang++ -target $T -std=c++17 -c "$ROOT/scripts/angle_stubs.cpp" -o "$W/angle_stubs_$slice.o"
+    STUBS="$STUBS $W/angle_stubs_$slice.o $AD/libANGLE.ios.arm64$SUF.a $AD/libEGL.ios.arm64$SUF.a $AD/libGLES.ios.arm64$SUF.a"
   fi
   time xcrun -sdk $SDK clang++ -dynamiclib -target $T -Wl,-all_load "$A" $STUBS $LINK -lz \
     -Wl,-exported_symbols_list,"$W/exports.txt" -Wl,-dead_strip -install_name @rpath/libgodot.framework/libgodot -o "$D/libgodot"
