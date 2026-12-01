@@ -4,7 +4,7 @@ On top of official Godot (`GODOT_TAG` in VERSIONS).
 
 ## 1. The embedding patch set (`patches/`, 18 patches, always applied)
 
-- **Source:** exported by `scripts/refresh-patches.sh` from `Preeternal/godot@0c6cef56` (MIT).
+- **Source:** exported by `scripts/refresh-patches.sh` from `svge-ai/godot@0c6cef56` (Preeternal's commits, unchanged; MIT).
 - **What it adds:** LibGodot mobile embedding. A host passes a native surface (`RenderingNativeSurfaceApple`, `DisplayServerEmbedded`), with the instance lifecycle, and Android and EGL fixes.
 - **Size:** against 4.7.2-stable, 400 files, +9,867 / −946.
 - **Upstream status:** LibGodot's create and destroy calls are upstream since 4.6; the mobile embedding is not.

@@ -1,3 +1,3 @@
 Godot Engine and godot-cpp are MIT-licensed (Godot Engine contributors; Juan Linietsky, Ariel Manzur).
-patches/ is exported from Preeternal/godot (MIT, a fork of Godot) at the commit pinned in VERSIONS.
+patches/ is exported from Preeternal's commits on Godot (MIT), kept unchanged in svge-ai/godot, at the commit pinned in VERSIONS.
 The build scripts here follow the approach of Preeternal/libgodot and migeran/libgodot (MIT).

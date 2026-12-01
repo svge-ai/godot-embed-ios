@@ -8,10 +8,10 @@ default, `SIM_METAL=yes` to try Metal). Made to embed Godot in an iOS app.
 
 - Godot: the official tag (`GODOT_TAG`), cloned from github.com/godotengine/godot.
 - The embedding patch set (`patches/`): exported by `scripts/refresh-patches.sh` from a fork commit
-  (`PATCH_SOURCE_COMMIT`, Preeternal/godot, MIT). These add mobile embedding to LibGodot (a host-supplied
+  (`PATCH_SOURCE_COMMIT` on svge-ai/godot's `svge-main`: Preeternal's commits, unchanged, MIT). These add mobile embedding to LibGodot (a host-supplied
   native surface, `DisplayServerEmbedded`, lifecycle). LibGodot itself (`libgodot_create_godot_instance`)
   is upstream since 4.6.
-- godot-cpp: `GODOT_CPP_COMMIT` (migeran/godot-cpp, with the lifecycle extensions).
+- godot-cpp: `GODOT_CPP_COMMIT` (svge-ai/godot-cpp's `svge-main`: migeran/godot-cpp with the lifecycle extensions).
 - SCons, in a private virtualenv.
 
 ## Build (macOS with Xcode)
@@ -51,4 +51,4 @@ Bump `GODOT_TAG` (and the patch source when its maintainer ports the patches, or
 ## License
 
 The scripts and documents here are under the MIT license ([LICENSE](LICENSE)). The patches in `patches/` are
-exported from Preeternal/godot and keep Godot's MIT license; see [NOTICE](NOTICE).
+exported from Preeternal's commits (kept in svge-ai/godot) and keep Godot's MIT license; see [NOTICE](NOTICE).
