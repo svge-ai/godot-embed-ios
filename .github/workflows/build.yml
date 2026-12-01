@@ -1,4 +1,5 @@
-# Manual only: macOS minutes on a private repository are billed, so nothing runs without someone pressing "Run".
+# Manual only: nothing runs without someone pressing "Run".
+# Actions are the organisation's own forks, pinned by full commit SHA (the org allows only those or inline steps).
 name: build
 on:
   workflow_dispatch:
@@ -11,12 +12,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: svge-ai/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Build (official Godot + patches/)
         env:
           SIM_METAL: ${{ inputs.sim_metal }}
         run: scripts/build.sh && scripts/package_framework.sh
-      - uses: actions/upload-artifact@v4
+      - uses: svge-ai/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: libgodot-ios
           path: |
