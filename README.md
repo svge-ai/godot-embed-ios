@@ -1,9 +1,8 @@
-# godot-embed-ios (private)
+# godot-embed-ios
 
 Builds an embeddable Godot ("LibGodot") for iOS from **official Godot source** plus a pinned patch set, and
 packages it as xcframeworks: the device slice (arm64, Metal) and the simulator slice (arm64; OpenGL ES by
 default, `SIM_METAL=yes` to try Metal). Made to embed Godot in an iOS app.
-Nothing here is published publicly.
 
 ## Inputs (all pinned in `VERSIONS`)
 
@@ -26,7 +25,7 @@ Nothing here is published publicly.
 Bump `GODOT_TAG` (and the patch source when its maintainer ports the patches, or port them ourselves), run
 `refresh-patches.sh`, then `build.sh`. A patch that no longer applies is the main cost of a Godot release.
 
-## Proven so far (29 Nov 2026, Space Panda, M2 Max)
+## Proven so far (29 Nov 2026, an M2 Max Mac)
 
 - The 18 patches apply cleanly to `4.7.2-stable`.
 - `build.sh` + `package_framework.sh` build both slices in about 12 minutes:
@@ -47,5 +46,9 @@ Bump `GODOT_TAG` (and the patch source when its maintainer ports the patches, or
 
 ## CI
 
-`.github/workflows/build.yml` runs only when started by hand (macOS minutes on a private repository are billed).
-It has not been run.
+`.github/workflows/build.yml` runs only when started by hand. It has not been run.
+
+## License
+
+The scripts and documents here are under the MIT license ([LICENSE](LICENSE)). The patches in `patches/` are
+exported from Preeternal/godot and keep Godot's MIT license; see [NOTICE](NOTICE).
