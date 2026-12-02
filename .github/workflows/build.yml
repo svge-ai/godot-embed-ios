@@ -4,6 +4,9 @@ name: build
 on:
   workflow_dispatch:
     inputs:
+      renderer:
+        description: "angle: the Compatibility renderer through ANGLE on Metal, on both slices (the build an app embeds). gles: Apple's OpenGL ES, the scripts' default"
+        default: "angle"
       sim_metal:
         description: "Try a Metal simulator slice (upstream Godot turns Metal off for the simulator; expect OpenGL ES)"
         default: "no"
@@ -16,7 +19,30 @@ jobs:
       - name: Build (official Godot + patches/)
         env:
           SIM_METAL: ${{ inputs.sim_metal }}
+          RENDERER: ${{ inputs.renderer == 'angle' && 'angle' || '' }}
         run: scripts/build.sh && scripts/package_framework.sh
+      # What was built, per slice: its size and SHA-256 (to compare one build with another), what it exports and
+      # which GL it links. An ANGLE build must export ANGLE's egl* entry points and carry the IOSurface client
+      # buffer extension, and must not link Apple's OpenGL ES; a build that does not is the wrong renderer and
+      # fails here rather than passing as a framework that looks the same from outside.
+      - name: Check the slices
+        env:
+          RENDERER: ${{ inputs.renderer }}
+        run: |
+          bad=0
+          for slice in ios-arm64 ios-arm64-simulator; do
+            bin=out/libgodot-dynamic.xcframework/$slice/libgodot.framework/libgodot
+            egl=$(nm -gU "$bin" | grep -c ' _egl' || true)
+            gl=$(nm -gU "$bin" | grep -c ' _gl' || true)
+            iosurface=$(strings -a "$bin" | grep -c 'EGL_ANGLE_iosurface_client_buffer' || true)
+            apple_gles=$(otool -L "$bin" | grep -c 'OpenGLES.framework' || true)
+            echo "$slice: $(stat -f %z "$bin") bytes, sha256 $(shasum -a 256 "$bin" | cut -d' ' -f1)"
+            echo "$slice: exports $(nm -gU "$bin" | wc -l | tr -d ' ') symbols (egl* $egl, gl* $gl); EGL_ANGLE_iosurface_client_buffer $iosurface; links Apple's OpenGL ES: $apple_gles"
+            if [ "$RENDERER" = angle ] && { [ "$egl" -eq 0 ] || [ "$iosurface" -eq 0 ] || [ "$apple_gles" -ne 0 ]; }; then
+              echo "::error::$slice is not an ANGLE build"; bad=1
+            fi
+          done
+          exit $bad
       - uses: svge-ai/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: libgodot-ios
