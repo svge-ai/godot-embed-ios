@@ -21,10 +21,11 @@ jobs:
           SIM_METAL: ${{ inputs.sim_metal }}
           RENDERER: ${{ inputs.renderer == 'angle' && 'angle' || '' }}
         run: scripts/build.sh && scripts/package_framework.sh
-      # What was built, per slice: its size and SHA-256 (to compare one build with another), what it exports and
-      # which GL it links. An ANGLE build must export ANGLE's egl* entry points and carry the IOSurface client
-      # buffer extension, and must not link Apple's OpenGL ES; a build that does not is the wrong renderer and
-      # fails here rather than passing as a framework that looks the same from outside.
+      # What was built, per slice: its size and SHA-256 (to compare one build with another) and what it exports.
+      # An ANGLE build must export ANGLE's egl* entry points and carry the IOSurface client buffer extension; a
+      # build that does not is the wrong renderer and fails here rather than passing as a framework that looks the
+      # same from outside. Both renderers link Apple's OpenGLES.framework (the packaging script links one list of
+      # frameworks for every build), so that link says nothing about which was built and is only printed.
       - name: Check the slices
         env:
           RENDERER: ${{ inputs.renderer }}
@@ -37,8 +38,8 @@ jobs:
             iosurface=$(strings -a "$bin" | grep -c 'EGL_ANGLE_iosurface_client_buffer' || true)
             apple_gles=$(otool -L "$bin" | grep -c 'OpenGLES.framework' || true)
             echo "$slice: $(stat -f %z "$bin") bytes, sha256 $(shasum -a 256 "$bin" | cut -d' ' -f1)"
-            echo "$slice: exports $(nm -gU "$bin" | wc -l | tr -d ' ') symbols (egl* $egl, gl* $gl); EGL_ANGLE_iosurface_client_buffer $iosurface; links Apple's OpenGL ES: $apple_gles"
-            if [ "$RENDERER" = angle ] && { [ "$egl" -eq 0 ] || [ "$iosurface" -eq 0 ] || [ "$apple_gles" -ne 0 ]; }; then
+            echo "$slice: exports $(nm -gU "$bin" | wc -l | tr -d ' ') symbols (egl* $egl, gl* $gl); EGL_ANGLE_iosurface_client_buffer $iosurface; links OpenGLES.framework: $apple_gles"
+            if [ "$RENDERER" = angle ] && { [ "$egl" -eq 0 ] || [ "$iosurface" -eq 0 ]; }; then
               echo "::error::$slice is not an ANGLE build"; bad=1
             fi
           done
