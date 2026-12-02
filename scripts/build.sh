@@ -64,6 +64,14 @@ DEV=$(ls bin/libgodot.ios.template_release.arm64.a); SIMA=$(ls bin/libgodot.ios.
 rm -rf "$OUT/libgodot.xcframework"
 xcodebuild -create-xcframework -library "$DEV" -library "$SIMA" -output "$OUT/libgodot.xcframework"
 CPPD=$(ls "$W"/godot-cpp/bin/libgodot-cpp.ios.template_release.arm64.a); CPPS=$(ls "$W"/godot-cpp/bin/libgodot-cpp.ios.template_release.arm64.simulator.a)
+# godot-cpp's headers go in with it: its own, the ones generated from this engine's API (they are made by the scons
+# run above and match no other build), and the GDExtension interface they were generated against. A host that links
+# the library compiles against exactly these.
+CPPH="$W/godot-cpp-headers"; rm -rf "$CPPH"; mkdir -p "$CPPH"
+cp -R "$W/godot-cpp/include/." "$CPPH/"
+cp -R "$W/godot-cpp/gen/include/." "$CPPH/"
+cp "$W/gdext/gdextension_interface.h" "$CPPH/"
+[ -f "$CPPH/godot_cpp/godot.hpp" ] && [ -f "$CPPH/godot_cpp/classes/godot_instance.hpp" ] || { echo "build.sh: godot-cpp's headers are not where expected" >&2; exit 1; }
 rm -rf "$OUT/libgodot-cpp.xcframework"
-xcodebuild -create-xcframework -library "$CPPD" -library "$CPPS" -output "$OUT/libgodot-cpp.xcframework"
+xcodebuild -create-xcframework -library "$CPPD" -headers "$CPPH" -library "$CPPS" -headers "$CPPH" -output "$OUT/libgodot-cpp.xcframework"
 ls -la "$OUT"; du -sh "$OUT"/*

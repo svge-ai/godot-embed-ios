@@ -43,6 +43,15 @@ jobs:
               echo "::error::$slice is not an ANGLE build"; bad=1
             fi
           done
+          # godot-cpp's headers travel with its library: a host cannot be compiled against the library alone.
+          for slice in ios-arm64 ios-arm64-simulator; do
+            h=out/libgodot-cpp.xcframework/$slice/Headers
+            n=$(find "$h" -name '*.hpp' 2>/dev/null | wc -l | tr -d ' ')
+            echo "$slice: godot-cpp headers: $n .hpp files"
+            if [ ! -f "$h/godot_cpp/godot.hpp" ] || [ ! -f "$h/godot_cpp/classes/godot_instance.hpp" ] || [ ! -f "$h/gdextension_interface.h" ]; then
+              echo "::error::$slice: godot-cpp's headers are missing from its xcframework"; bad=1
+            fi
+          done
           exit $bad
       - uses: svge-ai/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
